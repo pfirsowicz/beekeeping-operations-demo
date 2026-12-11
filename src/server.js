@@ -30,18 +30,31 @@ function json(res,status,data) {
 async function receiveJson(req) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new DomainError('Content-Type must be application/json.');
   let size = 0; const parts = [];
+  // Drain oversize bodies without buffering them, so the client still receives the 413.
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 32768) throw new DomainError('Request too large.');
-    parts.push(chunk);
+    if (size <= 32768) parts.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(parts).toString('utf8')); }
+  if (size > 32768) throw new DomainError('Request too large.', 'TOO_LARGE');
+  let body;
+  try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); }
   catch { throw new DomainError('Invalid JSON body.'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DomainError('JSON body must be an object.');
+  return body;
+}
+// Loopback binding alone does not stop other web pages in the same browser from calling this API.
+function assertLocalRequest(req) {
+  const host = req.headers.host ?? '';
+  // Rejects DNS-rebinding names that resolve to 127.0.0.1.
+  if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) throw new DomainError('Unrecognised Host header.', 'FORBIDDEN');
+  const {origin} = req.headers;
+  if (req.method !== 'GET' && origin && origin.toLowerCase() !== `http://${host}`.toLowerCase()) throw new DomainError('Cross-origin writes are not allowed.', 'FORBIDDEN');
 }
 export function createApp(filename=':memory:') {
   const store = new SQLiteStore(filename);
   const server = http.createServer(async(req,res)=>{
     try {
+      assertLocalRequest(req);
       const path = new URL(req.url, 'http://localhost').pathname;
       if (req.method === 'GET' && path === '/api/health') return json(res,200,{status:'ok',demo:true});
       if (req.method === 'GET' && path === '/api/state') return json(res,200,store.read());
@@ -60,7 +73,7 @@ export function createApp(filename=':memory:') {
       return json(res,404,{error:'Not found',code:'NOT_FOUND'});
     } catch(e) {
       if (e instanceof DomainError) {
-        const status = e.code === 'NOT_FOUND' ? 404 : ['CONFLICT','REVISION_CONFLICT','CHRONOLOGY'].includes(e.code) ? 409 : 400;
+        const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' ? 403 : e.code === 'TOO_LARGE' ? 413 : ['CONFLICT','REVISION_CONFLICT','CHRONOLOGY'].includes(e.code) ? 409 : 400;
         return json(res,status,{error:e.message,code:e.code});
       }
       // Keep exception detail out of network responses.
