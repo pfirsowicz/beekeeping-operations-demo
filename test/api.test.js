@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createApp } from '../src/server.js';
 
 async function launch(t) {
@@ -21,6 +22,18 @@ test('HTTP health and static entrypoint serve without external dependencies',asy
   const doc=await fetch(base);assert.equal(doc.status,200);assert.match(await doc.text(),/HiveLedger/);
   assert.match(doc.headers.get('content-security-policy'),/default-src 'self'/);
   assert.equal((await fetch(`${base}/domain.js`)).status,200);
+});
+test('HTTP serves allowlisted theme assets and nothing else new from docs',async t=>{
+  const base=await launch(t);
+  for(const [name,mime] of [['theme.css','text/css; charset=utf-8'],['theme.js','text/javascript; charset=utf-8']]) {
+    const r=await fetch(`${base}/${name}`);
+    assert.equal(r.status,200,name);
+    assert.equal(r.headers.get('content-type'),mime);
+    assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+    assert.match(r.headers.get('content-security-policy'),/default-src 'self'/);
+    assert.equal(await r.text(),await readFile(new URL(`../docs/${name}`,import.meta.url),'utf8'));
+  }
+  assert.equal((await fetch(`${base}/DESIGN.md`)).status,404);
 });
 test('HTTP API persists inspection and returns revision',async t=>{
   const base=await launch(t);
