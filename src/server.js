@@ -55,12 +55,14 @@ export function createApp(filename=':memory:') {
   const server = http.createServer(async(req,res)=>{
     try {
       assertLocalRequest(req);
-      const path = new URL(req.url, 'http://localhost').pathname;
+      let path;
+      try { path = new URL(req.url, 'http://localhost').pathname; }
+      catch { throw new DomainError('Invalid request path.'); }
       if (req.method === 'GET' && path === '/api/health') return json(res,200,{status:'ok',demo:true});
       if (req.method === 'GET' && path === '/api/state') return json(res,200,store.read());
       if (req.method === 'POST' && path === '/api/commands') {
         const payload = await receiveJson(req);
-        const result = store.execute(payload.command,{operationId:payload.operationId,expectedRevision:payload.expectedRevision});
+        const result = store.execute(payload.command,{operationId:payload.operationId,expectedRevision:payload.expectedRevision,expectedGeneration:payload.expectedGeneration});
         return json(res,200,result);
       }
       if (req.method === 'POST' && path === '/api/reset') return json(res,200,store.reset());
@@ -73,7 +75,7 @@ export function createApp(filename=':memory:') {
       return json(res,404,{error:'Not found',code:'NOT_FOUND'});
     } catch(e) {
       if (e instanceof DomainError) {
-        const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' ? 403 : e.code === 'TOO_LARGE' ? 413 : ['CONFLICT','REVISION_CONFLICT','CHRONOLOGY'].includes(e.code) ? 409 : 400;
+        const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' ? 403 : e.code === 'TOO_LARGE' ? 413 : e.code === 'BUSY' ? 503 : ['CONFLICT','REVISION_CONFLICT','CHRONOLOGY'].includes(e.code) ? 409 : 400;
         return json(res,status,{error:e.message,code:e.code});
       }
       // Keep exception detail out of network responses.

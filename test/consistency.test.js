@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { applyCommand, localToday } from '../docs/domain.js';
+import { makeSeed } from '../docs/seed.js';
+import { SQLiteStore } from '../src/sqlite-store.js';
+import { createApp } from '../src/server.js';
+
+const TODAY = '2026-10-23';
+const data = (over = {}) => ({ colonyId:'col_101', date:'2026-10-20', queenEvidence:'seen', broodFrames:3, stores:'high', temperament:'calm', notes:'n', followUpDate:'2026-10-25', ...over });
+const create = (over) => ({ type:'inspection.create', data:data(over) });
+const update = (over) => ({ type:'inspection.update', id:'ins_op_a', data:data(over) });
+const complete = (date) => ({ type:'followup.complete', id:'task_ins_op_a', date });
+const run = (state, command, op) => applyCommand(state, command, op, { today:TODAY });
+const tempFile = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hiveledger-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  return join(dir, 'demo.db');
+};
+const open = (t, ...args) => { const s = new SQLiteStore(...args); t.after(() => s.close()); return s; };
+
+test('a session that predates a reset cannot write, even at the same revision', (t) => {
+  const store = open(t);
+  const stale = store.read();
+  store.reset();
+  assert.equal(store.read().revision, stale.revision);
+  assert.notEqual(store.read().generation, stale.generation);
+  assert.throws(() => store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:stale.generation }), (e) => e.code === 'REVISION_CONFLICT');
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:store.read().generation }).state.revision, 1);
+});
+test('an inspection cannot be redated after its follow-up was completed, in either mode', (t) => {
+  let state = run(run(makeSeed(TODAY), create(), 'op_a'), complete('2026-10-21'), 'op_c');
+  const tooLate = (e) => e.code === 'CHRONOLOGY' && /completed \(2026-10-21\)/.test(e.message);
+  assert.throws(() => run(state, update({ date:'2026-10-22' }), 'op_d'), tooLate);
+  assert.doesNotThrow(() => run(state, update({ date:'2026-10-21' }), 'op_e'));
+  // Reopening with a new date does not erase when the work was done.
+  state = run(state, update({ followUpDate:'2026-10-30' }), 'op_f');
+  assert.throws(() => run(state, update({ date:'2026-10-22', followUpDate:'2026-10-30' }), 'op_g'), tooLate);
+
+  const file = tempFile(t);
+  const first = new SQLiteStore(file);
+  first.execute(create(), { operationId:'op_a', expectedRevision:0 });
+  first.execute(complete(first.read().inspections.at(-1).date), { operationId:'op_c', expectedRevision:1 });
+  first.close();
+  const reopened = open(t, file);
+  assert.equal(reopened.read().tasks.find((x) => x.id === 'task_ins_op_a').completedDate, '2026-10-20');
+  assert.throws(() => reopened.execute(update({ date:'2026-10-22' }), { operationId:'op_d', expectedRevision:2 }), (e) => e.code === 'CHRONOLOGY');
+});
+test('saving an inspection unchanged adds no audit event or revision, in either mode', (t) => {
+  const state = run(makeSeed(TODAY), create(), 'op_a');
+  assert.deepEqual(run(state, update(), 'op_b'), state);
+  const store = open(t);
+  store.execute(create(), { operationId:'op_a', expectedRevision:0 });
+  const before = store.read();
+  assert.deepEqual(store.execute(update(), { operationId:'op_b', expectedRevision:1 }).state, before);
+  assert.equal(store.execute(update(), { operationId:'op_b', expectedRevision:1 }).replayed, true);
+});
+test('a database written by the previous version gains a generation and keeps its records', (t) => {
+  const file = tempFile(t);
+  const old = new SQLiteStore(file);
+  old.execute(create(), { operationId:'op_a', expectedRevision:0 });
+  old.db.exec("DELETE FROM meta WHERE key='generation'; DROP TABLE completions");
+  old.close();
+  const upgraded = open(t, file).read();
+  assert.equal(upgraded.revision, 1);
+  assert.equal(typeof upgraded.generation, 'string');
+  assert(upgraded.inspections.some((i) => i.id === 'ins_op_a'));
+});
+test('a brief lock held by another process is waited out', async (t) => {
+  const file = tempFile(t);
+  const store = open(t, file);
+  const holder = spawn(process.execPath, ['--no-warnings', '-e', `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN EXCLUSIVE'); console.log('locked');
+    setTimeout(() => db.exec('COMMIT'), 300);`, file]);
+  const exited = once(holder, 'exit');
+  await once(holder.stdout, 'data');
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0 }).state.revision, 1);
+  await exited;
+});
+test('a lock that outlasts the timeout is reported as busy and writes nothing', (t) => {
+  const file = tempFile(t);
+  const store = open(t, file, { busyTimeout:50 });
+  const other = new DatabaseSync(file);
+  t.after(() => other.close());
+  other.exec('BEGIN EXCLUSIVE');
+  assert.throws(() => store.execute(create(), { operationId:'op_a', expectedRevision:0 }), (e) => e.code === 'BUSY');
+  assert.throws(() => store.read(), (e) => e.code === 'BUSY');
+  other.exec('ROLLBACK');
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0 }).state.revision, 1);
+});
+test('record times keep increasing even if the clock is behind the stored data', () => {
+  const state = makeSeed(TODAY);
+  state.events[0].createdAt = '2099-01-01T00:00:00.000Z';
+  const next = run(state, create(), 'op_a');
+  assert.equal(next.inspections.at(-1).createdAt, '2099-01-01T00:00:00.001Z');
+  assert.equal(run(next, complete(TODAY), 'op_c').events.at(-1).createdAt, '2099-01-01T00:00:00.002Z');
+});
+test('a legacy future-dated inspection is placed by its local recording date', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+  process.env.TZ = 'Pacific/Auckland';
+  const state = run(makeSeed(TODAY), create({ followUpDate:null }), 'op_a');
+  // Recorded on the morning of the 22nd in New Zealand (still the 21st in UTC), after a move on the 22nd.
+  Object.assign(state.inspections.at(-1), { date:'2027-10-23', createdAt:'2026-10-21T20:00:00.000Z' });
+  state.events.push({ id:'evt_m', type:'move', colonyId:'col_101', fromApiaryId:'api_hill', toApiaryId:'api_fern', date:'2026-10-22', summary:'m', operationId:'m', createdAt:'2026-10-21T19:00:00.000Z' });
+  assert.equal(localToday(new Date('2026-10-21T20:00:00.000Z')), '2026-10-22');
+  assert.throws(() => run(state, update({ date:'2026-10-21', followUpDate:null }), 'op_e'), (e) => e.code === 'CHRONOLOGY');
+});
+test('a malformed request path is a client error', async (t) => {
+  const { server } = createApp();
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const status = await new Promise((resolve) => http.get({ host:'127.0.0.1', port:server.address().port, path:'//' }, (res) => { res.resume(); resolve(res.statusCode); }));
+  assert.equal(status, 400);
+});
+
+// Differential check: the browser applies commands in memory, the local API persists table by table.
+test('random command sequences give the same records in browser and SQLite modes', (t) => {
+  const today = localToday();
+  const day = (back) => localToday(new Date(Date.now() - back * 86400000));
+  const strip = (s) => {
+    const byId = (list) => [...list].sort((a, b) => a.id.localeCompare(b.id));
+    const clean = ({ createdAt, updatedAt, fromApiaryId, toApiaryId, ...r }) => ({ ...r, ...(fromApiaryId ? { fromApiaryId, toApiaryId } : {}) });
+    return JSON.parse(JSON.stringify({ revision:s.revision, apiaries:s.apiaries, colonies:s.colonies, inspections:byId(s.inspections).map(clean), events:byId(s.events).map(clean), tasks:byId(s.tasks) }));
+  };
+  let accepted = 0, rejected = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    let x = seed;
+    const pick = (list) => list[(x = (x * 48271) % 2147483647) % list.length];
+    const store = open(t);
+    let memory = store.read();
+    for (let step = 0; step < 60; step++) {
+      const inspection = () => ({ colonyId:pick(memory.colonies).id, date:day(pick([0,0,1,3,10,40,-1])), queenEvidence:pick(['seen','eggs','not-seen','unknown']),
+        broodFrames:pick([null,0,5,10,11]), stores:pick(['low','adequate','unknown']), temperament:'calm', notes:pick(['a','b','two\nlines']), followUpDate:pick([null,day(0),day(-5),day(2)]) });
+      const kind = pick(['create','create','update','update','same','move','done']);
+      const old = pick(memory.inspections);
+      const command = kind === 'create' ? { type:'inspection.create', data:inspection() }
+        : kind === 'update' ? { type:'inspection.update', id:old.id, data:{ ...inspection(), colonyId:old.colonyId } }
+        : kind === 'same' ? { type:'inspection.update', id:old.id, data:old }
+        : kind === 'move' ? { type:'colony.move', data:{ colonyId:pick(memory.colonies).id, toApiaryId:pick(memory.apiaries).id, date:day(pick([0,1,5])) } }
+        : { type:'followup.complete', id:pick(memory.tasks).id, date:today };
+      const op = `op_${seed}_${step}`;
+      let expected, error;
+      try { expected = applyCommand(memory, command, op); } catch (e) { error = e.code; }
+      const execute = () => store.execute(command, { operationId:op, expectedRevision:memory.revision });
+      if (error) { assert.throws(execute, (e) => e.code === error, `${seed}/${step}`); rejected++; continue; }
+      assert.deepEqual(strip(execute().state), strip(expected), `${seed}/${step} ${command.type}`);
+      memory = expected; accepted++;
+    }
+  }
+  assert(accepted > 300 && rejected > 100, `${accepted} accepted, ${rejected} rejected`);
+});

@@ -35,6 +35,11 @@ const text = (value, max = 500) => {
 const idCheck = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(id) ? id : fail('Invalid record identifier.');
 // Stored record ids prefix an operation id (e.g. task_ins_<80 chars>), so allow longer than idCheck.
 const recordId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{3,100}$/.test(id) ? id : fail('Invalid record identifier.');
+// Record times only move forward, so recording order stays unambiguous within a millisecond or after a clock correction.
+const nextTimestamp = (state) => {
+  const newest = Math.max(0, ...[...state.events.map((e) => e.createdAt), ...state.inspections.map((i) => i.updatedAt)].map((t) => Date.parse(t) || 0));
+  return new Date(Math.max(Date.now(), newest + 1)).toISOString();
+};
 const notFuture = (value, today, label) => value <= today ? value : fail(`${label} cannot be in the future.`, 'CHRONOLOGY');
 const broodCount = (value) => {
   if (value === '' || value === null || value === undefined) return null;
@@ -62,7 +67,7 @@ export function validateInspection(state, payload, editingId = null, today = loc
   const moves = movesUpTo(state, colony.id, today);
   if (original) {
     // A future date says nothing about position among moves; use when it was recorded instead.
-    const placed = original.date > today ? original.createdAt.slice(0, 10) : original.date;
+    const placed = original.date > today ? localToday(new Date(original.createdAt)) : original.date;
     // On a shared date, recording order says whether the inspection preceded the move.
     const followsInspection = (m) => m.date > placed || (m.date === placed && (m.createdAt ?? '') >= original.createdAt);
     const priorMove = moves.filter((m) => !followsInspection(m)).at(-1);
@@ -97,7 +102,7 @@ export function applyCommand(state, command, operationId, { today = localToday()
   if (!['inspection.create', 'inspection.update', 'colony.move', 'followup.complete'].includes(command.type)) fail('Unsupported command.');
   if (state.events.some((e) => e.operationId === operationId)) fail('Operation ID was already used.', 'CONFLICT');
   const next = structuredClone(state);
-  const time = new Date().toISOString();
+  const time = nextTimestamp(state);
   if (command.type === 'inspection.create') {
     const input = validateInspection(next, command.data, null, today);
     const id = `ins_${operationId}`;
@@ -112,8 +117,11 @@ export function applyCommand(state, command, operationId, { today = localToday()
     const input = validateInspection(next, command.data, id, today);
     if (input.colonyId !== existing.colonyId) fail('An inspection cannot be moved to another colony.');
     const changed = Object.fromEntries(Object.keys(input).filter(k=>JSON.stringify(existing[k])!==JSON.stringify(input[k])).map(k=>[k,{before:existing[k],after:input[k]}]));
-    Object.assign(existing, input, { updatedAt: time });
     const task = next.tasks.find((t) => t.inspectionId === id);
+    if (task?.completedDate && input.date > task.completedDate) fail(`Inspection cannot be after its follow-up was completed (${task.completedDate}).`, 'CHRONOLOGY');
+    // Nothing differs: no audit event and no new revision.
+    if (!Object.keys(changed).length) return state;
+    Object.assign(existing, input, { updatedAt: time });
     // Only a changed follow-up date touches the task; other corrections must not reopen completed work.
     if (Object.hasOwn(changed, 'followUpDate')) {
       if (!input.followUpDate) { if (task?.status === 'open') task.status = 'cancelled'; }
@@ -129,6 +137,7 @@ export function applyCommand(state, command, operationId, { today = localToday()
     const source = next.inspections.find((i) => i.id === task.inspectionId);
     if (!source || onDate < source.date) fail('Completion cannot predate its inspection.', 'CHRONOLOGY');
     task.status = 'done';
+    task.completedDate = onDate;
     next.events.push({ id:`evt_${operationId}`, colonyId:task.colonyId, type:'followup-done', date:onDate, summary:'Follow-up completed', operationId, createdAt:time });
   } else if (command.type === 'colony.move') {
     const input = command.data;
