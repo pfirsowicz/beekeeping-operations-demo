@@ -22,6 +22,17 @@ try{
     const {ctx,p,errors}=await session(url,{viewport:{width:390,height:800}});
     // Reset is reachable on a phone.
     await reset(p);
+    // Attention list is derived from records and follows new observations.
+    const attention=p.locator('#attention');
+    await attention.getByText('COL-102').waitFor();
+    await openColony(p,'col_102');
+    await p.locator('.detail-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-stores').selectOption('adequate');
+    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+    await p.locator('#navigation button[data-view="overview"]').click();
+    assert.equal(await attention.getByText('Stores low').count(),0);
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await reset(p);
     // The top-bar button follows the open colony.
     await openColony(p,'col_202');
     await p.locator('.header-actions button[data-action="new-inspection"]').click();

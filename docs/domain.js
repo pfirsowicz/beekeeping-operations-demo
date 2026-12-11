@@ -150,3 +150,29 @@ export const colonyTimeline = (state, id) => [
   ...state.inspections.filter((i) => i.colonyId === id).map((i) => ({...i, type: 'inspection', summary: 'Inspection'})),
   ...state.events.filter((e) => e.colonyId === id && e.type === 'move')
 ].sort((a,b) => b.date.localeCompare(a.date) || (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+
+export const INSPECTION_INTERVAL_DAYS = 21;
+const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
+
+/**
+ * Active colonies with something recorded that merits a visit, most urgent first.
+ * "Not assessed" never replaces an earlier observation: each reason cites the last time it was actually checked.
+ */
+export function attentionList(state, today = localToday()) {
+  return state.colonies.filter((c) => c.status === 'active').map((colony) => {
+    const history = colonyInspections(state, colony.id);
+    const latest = (key) => history.find((i) => i[key] !== 'unknown');
+    const reasons = [];
+    const add = (weight, text) => reasons.push({ weight, text });
+    const overdue = state.tasks.filter((t) => t.colonyId === colony.id && t.status === 'open' && t.dueDate < today).map((t) => t.dueDate).sort()[0];
+    if (overdue) add(4, `Follow-up overdue since ${overdue}`);
+    const stores = latest('stores');
+    if (stores?.stores === 'low') add(3, `Stores low (checked ${stores.date})`);
+    const queen = latest('queenEvidence');
+    if (queen?.queenEvidence === 'not-seen') add(2, `Queen and eggs not seen (checked ${queen.date})`);
+    if (!history.length) add(2, 'No inspection recorded');
+    else if (daysBetween(history[0].date, today) > INSPECTION_INTERVAL_DAYS) add(1, `Last inspected ${daysBetween(history[0].date, today)} days ago`);
+    reasons.sort((a, b) => b.weight - a.weight);
+    return { colonyId: colony.id, code: colony.code, score: reasons.reduce((sum, r) => sum + r.weight, 0), reasons: reasons.map((r) => r.text) };
+  }).filter((c) => c.reasons.length).sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
+}

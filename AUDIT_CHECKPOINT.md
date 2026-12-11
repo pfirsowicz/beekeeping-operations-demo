@@ -1,21 +1,23 @@
 # Audit checkpoint — branch audit/hiveledger-reliability
 
-Baseline `3bcb8f0` (master): npm run check, npm test (37/37), audit:public, test:browser (4 widths) all passed on Node 22.23.5.
+Working file for handover; delete before merging.
 
-## Reproduced, unfixed
-1. Editing an inspection reopens its completed follow-up.
-2. Future-dated inspections/moves accepted (can block later moves).
-3. broodFrames `" "`, `false`, `[]` stored as 0; `true` as 1.
-4. Same-day pre-move inspection can be redated past the move.
-5. 80-char operation IDs create records that cannot be edited/completed.
-6. Cross-origin POST /api/reset succeeds; foreign Host header accepted.
-7. `null` JSON body returns 500; oversize body returns 400 not 413.
+Baseline `3bcb8f0`: check, 37/37 tests, audit:public and test:browser passed (Node 22.23.5).
 
-## Suspected from code (UI)
-Save errors hidden behind modal; reset unavailable <=850px; topbar inspection ignores open colony; retry not idempotent; partial stored state crashes.
+## Completed and verified (58/58 tests, browser checks pass)
+- Domain: follow-up reopening, future dates, brood coercion, same-day move order, long ids.
+- Server: cross-origin writes, foreign Host, null body, oversize body.
+- UI: modal errors, retry idempotency, conflict/storage recovery, mobile reset, colony preselect, focus.
+- Feature: "Needs attention" list.
 
-## Verified / fixed
-(none yet)
+## Unfinished
+- Independent review of the diff.
+
+## Not addressed (owner decision or low value)
+- Reset restarts revision at 0, so a stale session can pass the revision check after a reset.
+- No SQLite busy_timeout for a second process on the same file.
+- Unchanged edits still add an audit event.
+- An edit can date an inspection after its follow-up completion.
 
 ## Blocked
 (none)

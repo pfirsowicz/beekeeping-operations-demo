@@ -9,6 +9,7 @@ A small public demo of workflows from a separate app I use to manage my apiaries
 - **Colony history:** Colonies keep their identity when moved; date checks prevent inconsistent history. [Rules](docs/domain.js) · [Tests](test/domain.test.js).
 - **Safe writes:** The local SQLite API uses transactions, idempotent operation IDs and revision checks. [Code](src/sqlite-store.js) · [Tests](test/sqlite.test.js).
 - **Audit trail:** Inspection edits record changed values; moves keep their source and destination. [Rules](docs/domain.js) · [Tests](test/api.test.js).
+- **Local API boundary:** Cross-origin writes and foreign `Host` names are refused, though there is still no authentication. [Code](src/server.js) · [Tests](test/server-security.test.js).
 - **Missing versus zero:** Unchecked observations are kept separate from measured values. [Rules](docs/domain.js).
 
 ## What it does
@@ -16,6 +17,7 @@ A small public demo of workflows from a separate app I use to manage my apiaries
 - Browse apiaries and colonies, and record inspections.
 - Create and complete follow-up tasks.
 - Move colonies and review their history.
+- See which colonies need attention: overdue follow-up, low stores, queen and eggs not seen, or no inspection in 21 days.
 
 ## Run locally
 
