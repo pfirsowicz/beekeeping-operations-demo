@@ -136,6 +136,7 @@ function render() {
     btn.classList.toggle('active',current);
     if(current) btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current');
   });
+  if(storageBlocked) document.querySelector('#mode-label').textContent='NOT SAVED · MEMORY ONLY';
   content.innerHTML={overview,apiaries:apiariesView,colonies:coloniesView,detail:detailView,activity:activityView,followups:tasksView}[view]?.()??overview();
 }
 // User-initiated navigation: drop old messages and keep keyboard focus when the clicked control is replaced.
@@ -170,7 +171,7 @@ function openEditor(kind,entityId) {
     ${field('Colony','colony',codeOf(entityId),'text','disabled')}
     <div class="field-grid">${field('Move date','date',localToday(),'date',`required max="${localToday()}"`)}${choose('Destination apiary','toApiaryId',Object.fromEntries(state.apiaries.filter(a=>a.id!==findColony(state,entityId)?.apiaryId).map(a=>[a.id,a.name])),state.apiaries.find(a=>a.id!==findColony(state,entityId)?.apiaryId)?.id)}</div>
     <div class="field"><label for="f-reason">Reason</label><textarea id="f-reason" name="reason" maxlength="300" placeholder="Reason for relocation"></textarea></div></div>` : `
-    <div class="form-fields"><div class="field-grid">${choose('Colony','colonyId',Object.fromEntries(state.colonies.map(c=>[c.id,`${c.code} · ${nameOf(c.apiaryId)}`])),colonyId)}${field('Inspection date','date',on,'date',`required max="${localToday()}"`)}</div>
+    <div class="form-fields"><div class="field-grid">${choose('Colony','colonyId',Object.fromEntries(state.colonies.map(c=>[c.id,`${c.code} · ${nameOf(c.apiaryId)}`])),colonyId)}${field('Inspection date','date',on,'date',on>localToday()?'required':`required max="${localToday()}"`)}</div>
     <div class="field-grid">${choose('Queen observation','queenEvidence',QUEEN_EVIDENCE,editing?.queenEvidence??'unknown')}${field('Brood frames (0–10)','broodFrames',editing?.broodFrames??'','number','min="0" max="10" step="1" placeholder="Unknown"')}</div>
     <div class="field-grid">${choose('Stores','stores',STORES,editing?.stores??'unknown')}${choose('Temperament','temperament',TEMPERAMENT,editing?.temperament??'unknown')}</div>
     <div class="field"><label for="f-notes">Inspection notes</label><textarea id="f-notes" name="notes" maxlength="1000" placeholder="Observed conditions, next actions…">${esc(editing?.notes??'')}</textarea></div>
@@ -228,8 +229,11 @@ document.body.addEventListener('click',async event=>{
     const taskId=button.dataset.id;
     if(!pendingTaskOps.has(taskId)) pendingTaskOps.set(taskId,`op_${id()}`);
     button.disabled=true;
-    try {state=await saveCommand({type:'followup.complete',id:taskId,date:localToday()},pendingTaskOps.get(taskId));pendingTaskOps.delete(taskId);render();notify('Follow-up completed; audit event retained.');}
-    catch(e){button.disabled=false;notify(e.code==='REVISION_CONFLICT'?await refreshAfterConflict():e.message||'Unable to complete follow-up.',true);}
+    try {state=await saveCommand({type:'followup.complete',id:taskId,date:localToday()},pendingTaskOps.get(taskId));pendingTaskOps.delete(taskId);render();
+      // A replayed earlier attempt succeeds even if the task has since been reopened.
+      if(state.tasks.find(t=>t.id===taskId)?.status==='done') notify('Follow-up completed; audit event retained.');
+      else notify('This follow-up changed since your last attempt. Mark it done again.',true);}
+    catch(e){button.disabled=false;if(e.code==='CONFLICT') pendingTaskOps.delete(taskId);notify(e.code==='REVISION_CONFLICT'?await refreshAfterConflict():e.message||'Unable to complete follow-up.',true);}
   }
   else if(['new-inspection','edit-inspection','move'].includes(action)) openEditor(action,button.dataset.id??(view==='detail'?selectedColony:undefined));
 });

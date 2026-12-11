@@ -30,9 +30,13 @@ test('inspections, moves and completions cannot be future dated', () => {
   assert.throws(() => move(makeSeed(TODAY), future), chronology);
   assert.throws(() => run(seeded(), { type:'followup.complete', id:'task_ins_op_a', date:future }, 'op_f'), chronology);
 });
-test('the default "today" is the device calendar date', () => {
-  assert.equal(localToday(new Date(2026, 0, 2, 0, 30)), '2026-01-02');
-  assert.equal(localToday(new Date(2026, 0, 2, 23, 30)), '2026-01-02');
+test('the default "today" is the device calendar date, not the UTC date', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+  process.env.TZ = 'Pacific/Auckland';
+  assert.equal(localToday(new Date('2026-01-01T12:00:00Z')), '2026-01-02');
+  process.env.TZ = 'America/Los_Angeles';
+  assert.equal(localToday(new Date('2026-01-02T03:00:00Z')), '2026-01-01');
 });
 test('non-numeric brood values are rejected rather than stored as a count', () => {
   for (const broodFrames of [' ', false, true, [], '0x3', '1e1']) {
@@ -54,4 +58,26 @@ test('records created with maximum-length operation IDs stay editable', () => {
 });
 test('an operation ID cannot create duplicate audit events', () => {
   assert.throws(() => move(seeded(), TODAY, 'op_a'), (e) => e.code === 'CONFLICT');
+});
+
+// Data as the previous version could store it: a mistyped year.
+const legacyMove = () => {
+  const state = makeSeed(TODAY);
+  state.colonies[0].apiaryId = 'api_hill';
+  state.events.push({ id:'evt_old', type:'move', colonyId:'col_101', fromApiaryId:'api_fern', toApiaryId:'api_hill', date:'2027-10-23', summary:'typo', operationId:'old', createdAt:'2026-10-01T00:00:00.000Z' });
+  return state;
+};
+test('a stored future-dated move does not lock the colony', () => {
+  assert.doesNotThrow(() => create(legacyMove(), { followUpDate:null }));
+  assert.doesNotThrow(() => move(legacyMove(), TODAY, 'op_back', 'api_fern'));
+});
+test('a stored future-dated inspection can be corrected, with or without changing its date', () => {
+  const state = create(makeSeed(TODAY), { followUpDate:null });
+  Object.assign(state.inspections.at(-1), { date:'2027-10-23', createdAt:'2026-10-22T00:00:00.000Z' });
+  assert.doesNotThrow(() => update(state, { date:'2027-10-23', notes:'fixed text', followUpDate:null }, 'op_e'));
+  assert.doesNotThrow(() => update(state, { date:'2026-10-22', followUpDate:null }, 'op_f'));
+  assert.throws(() => update(state, { date:'2027-10-24', followUpDate:null }, 'op_g'), (e) => e.code === 'CHRONOLOGY');
+});
+test('enum fields must be strings', () => {
+  for (const queenEvidence of [['seen'], { toString:1, valueOf:1 }]) assert.throws(() => create(makeSeed(TODAY), { queenEvidence }), /queen observation/);
 });

@@ -89,6 +89,29 @@ try{
     console.log('PASS retry after lost response');
     await ctx.close();
   }
+  { // A replayed "done" must not be reported as success after the task was reopened.
+    const {ctx,p}=await session(base);
+    await reset(p);
+    let dropped=false;
+    await p.route('**/api/commands',async route=>{if(dropped) return route.continue();dropped=true;await route.fetch();await route.abort();});
+    const done=()=>p.locator('button[data-action="complete-task"][data-id="task_ins_seed_3"]');
+    await p.locator('#navigation button[data-view="followups"]').click();
+    await done().click();await p.locator('#notice.error').waitFor();
+    await openColony(p,'col_102');
+    await p.locator('button[data-action="edit-inspection"][data-id="ins_seed_3"]').click();
+    const later=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+    await p.locator('#f-followUpDate').fill(later);
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    await p.locator('#cancel-dialog').click();
+    await p.locator('button[data-action="edit-inspection"][data-id="ins_seed_3"]').click();
+    await p.locator('#f-followUpDate').fill(later);
+    await p.locator('#submit-form').click();await p.getByText('Inspection updated; audit').waitFor();
+    await p.locator('#navigation button[data-view="followups"]').click();
+    await done().click();await p.getByText('Mark it done again').waitFor();
+    await done().click();await p.getByText('Follow-up completed; audit').waitFor();
+    console.log('PASS stale follow-up replay');
+    await ctx.close();
+  }
   { // Partial saved data is replaced with a visible explanation.
     const {ctx,p,errors}=await session(`${base}?offline=1`);
     await p.evaluate(()=>localStorage.setItem('hiveledger-synthetic-v1','{"schemaVersion":1,"colonies":[],"events":[]}'));
@@ -106,8 +129,10 @@ try{
     await p.goto(`${base}?offline=1`,{waitUntil:'networkidle'});
     await p.getByText('Browser storage is unavailable').waitFor();
     await p.locator('.header-actions button[data-action="new-inspection"]').click();
-    await p.locator('#f-notes').fill('Memory only');
-    await p.locator('#submit-form').click();await p.getByText('Memory only').waitFor();
+    await p.locator('#f-notes').fill('Unsaved field note');
+    await p.locator('#submit-form').click();await p.getByText('Unsaved field note').waitFor();
+    await p.locator('#navigation button[data-view="colonies"]').click();
+    assert.match(await p.locator('#mode-label').textContent(),/NOT SAVED/);
     await reset(p);
     assert.deepEqual(errors,[]);
     console.log('PASS blocked storage');

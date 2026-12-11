@@ -25,7 +25,7 @@ export function validDate(value) {
   return !Number.isNaN(d.valueOf()) && d.toISOString().slice(0, 10) === value && value >= '2000-01-01' && value <= '2100-12-31';
 }
 const fail = (message, code) => { throw new DomainError(message, code); };
-const oneOf = (value, object, label) => Object.hasOwn(object, value) ? value : fail(`Choose a valid ${label}.`);
+const oneOf = (value, object, label) => typeof value === 'string' && Object.hasOwn(object, value) ? value : fail(`Choose a valid ${label}.`);
 const date = (value, label = 'date') => validDate(value) ? value : fail(`Enter a valid ${label} (YYYY-MM-DD).`);
 const text = (value, max = 500) => {
   if (typeof value !== 'string') fail('Text must be a string.');
@@ -42,29 +42,35 @@ const broodCount = (value) => {
   return Number.isInteger(n) && n >= 0 && n <= 10 ? n : fail('Brood frames must be 0–10, or unknown.');
 };
 const getColony = (state, id) => state.colonies.find((c) => c.id === idCheck(id)) ?? fail('Colony not found.', 'NOT_FOUND');
-const latestMove = (state, colonyId) => state.events.filter((e) => e.colonyId === colonyId && e.type === 'move').sort((a,b)=>b.date.localeCompare(a.date))[0];
-const latestOtherActivity = (state, colonyId) => [
-  ...state.inspections.filter((i) => i.colonyId === colonyId).map((i) => i.date),
-  ...state.events.filter((e) => e.colonyId === colonyId && e.type === 'move').map((e) => e.date)
+// Earlier versions accepted future dates. Such records stay in history but must not block today's work.
+const movesUpTo = (state, colonyId, today) => state.events.filter((e) => e.colonyId === colonyId && e.type === 'move' && e.date <= today)
+  .sort((a,b) => a.date.localeCompare(b.date) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+const latestOtherActivity = (state, colonyId, today) => [
+  ...state.inspections.filter((i) => i.colonyId === colonyId && i.date <= today).map((i) => i.date),
+  ...movesUpTo(state, colonyId, today).map((e) => e.date)
 ].sort().at(-1);
 
 export function validateInspection(state, payload, editingId = null, today = localToday()) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail('Inspection data is required.');
   const colony = getColony(state, payload.colonyId);
   if (colony.status !== 'active') fail('Cannot inspect an inactive colony.');
-  const onDate = notFuture(date(payload.date, 'inspection date'), today, 'Inspection date');
-  const moves = state.events.filter((e) => e.colonyId === colony.id && e.type === 'move').sort((a,b)=>a.date.localeCompare(b.date) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
-  if (editingId) {
-    const original = state.inspections.find((i) => i.id === editingId);
-    if (!original) fail('Inspection not found.', 'NOT_FOUND');
+  const original = editingId ? state.inspections.find((x) => x.id === editingId) : null;
+  if (editingId && !original) fail('Inspection not found.', 'NOT_FOUND');
+  const requested = date(payload.date, 'inspection date');
+  // An already stored future date may be kept while other fields are corrected.
+  const onDate = requested === original?.date ? requested : notFuture(requested, today, 'Inspection date');
+  const moves = movesUpTo(state, colony.id, today);
+  if (original) {
+    // A future date says nothing about position among moves; use when it was recorded instead.
+    const placed = original.date > today ? original.createdAt.slice(0, 10) : original.date;
     // On a shared date, recording order says whether the inspection preceded the move.
-    const followsInspection = (m) => m.date > original.date || (m.date === original.date && (m.createdAt ?? '') >= original.createdAt);
+    const followsInspection = (m) => m.date > placed || (m.date === placed && (m.createdAt ?? '') >= original.createdAt);
     const priorMove = moves.filter((m) => !followsInspection(m)).at(-1);
     const subsequentMove = moves.find(followsInspection);
     if ((priorMove && onDate < priorMove.date) || (subsequentMove && onDate > subsequentMove.date))
       fail('Inspection date cannot cross a recorded colony move.', 'CHRONOLOGY');
   } else {
-    const moved = latestMove(state, colony.id);
+    const moved = moves.at(-1);
     if (moved && onDate < moved.date) fail(`Inspection cannot predate this colony's last move (${moved.date}).`, 'CHRONOLOGY');
   }
   const frames = broodCount(payload.broodFrames);
@@ -133,7 +139,7 @@ export function applyCommand(state, command, operationId, { today = localToday()
     if (!next.apiaries.some((a) => a.id === toApiaryId)) fail('Destination apiary not found.', 'NOT_FOUND');
     if (colony.apiaryId === toApiaryId) fail('Destination must differ from current apiary.');
     const onDate = notFuture(date(input.date, 'move date'), today, 'Move date');
-    const latest = latestOtherActivity(next, colony.id);
+    const latest = latestOtherActivity(next, colony.id, today);
     if (latest && onDate < latest) fail(`Move cannot predate later colony activity (${latest}).`, 'CHRONOLOGY');
     const fromApiaryId = colony.apiaryId;
     colony.apiaryId = toApiaryId;
@@ -160,7 +166,7 @@ const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Da
  */
 export function attentionList(state, today = localToday()) {
   return state.colonies.filter((c) => c.status === 'active').map((colony) => {
-    const history = colonyInspections(state, colony.id);
+    const history = colonyInspections(state, colony.id).filter((i) => i.date <= today);
     const latest = (key) => history.find((i) => i[key] !== 'unknown');
     const reasons = [];
     const add = (weight, text) => reasons.push({ weight, text });

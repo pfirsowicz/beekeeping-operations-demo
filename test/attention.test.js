@@ -46,3 +46,8 @@ test('SQLite and in-browser state produce the same list', () => {
     assert.deepEqual(attentionList(store.read(), TODAY), attentionList(seed(), TODAY));
   } finally { store.close(); }
 });
+test('a stored future-dated inspection does not hide a current concern', () => {
+  const state = add(seed(), { stores:'low' });
+  state.inspections.push({ ...state.inspections.at(-1), id:'ins_typo', date:'2027-01-05', stores:'adequate' });
+  assert.match(entry(state, 'col_102').reasons.join(), /Stores low/);
+});
