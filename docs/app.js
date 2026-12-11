@@ -14,6 +14,11 @@ let selectedColony = null;
 let selectedApiary = '';
 let filterText = '';
 let editor = null;
+let saving = false;
+let storageBlocked = false;
+let memoryState = null;
+let recovered = false;
+const pendingTaskOps = new Map();
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateLabel = iso => iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-NZ',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}) : 'Never';
@@ -23,27 +28,39 @@ const newest = id => colonyInspections(state,id)[0];
 const query = (endpoint,options) => fetch(`./api/${endpoint}`, options).then(async r => { const data=await r.json(); if(!r.ok) throw new DomainError(data.error || 'Request failed',data.code); return data; });
 const id = () => crypto.randomUUID();
 
+const isStoredState = s => s?.schemaVersion === 1 && Number.isInteger(s.revision) && ['apiaries','colonies','inspections','events','tasks'].every(k=>Array.isArray(s[k]));
+// Without usable browser storage the demo still runs, holding changes in memory only.
+function useMemory() { storageBlocked = true; return memoryState ??= makeSeed(); }
 async function loadState() {
   if (backend) return await query('state');
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-    if(saved && saved.schemaVersion === 1 && Array.isArray(saved.colonies) && Array.isArray(saved.events)) return saved;
-  } catch { /* Malformed prior demo state: reset below */ }
-  const fresh = makeSeed(localToday());
-  localStorage.setItem(STORE_KEY,JSON.stringify(fresh));
+  if (storageBlocked) return useMemory();
+  let raw;
+  try { raw = localStorage.getItem(STORE_KEY); } catch { return useMemory(); }
+  if (raw !== null) {
+    try { const saved = JSON.parse(raw); if (isStoredState(saved)) return saved; } catch { /* unreadable: replaced below */ }
+    recovered = true;
+  }
+  const fresh = makeSeed();
+  try { localStorage.setItem(STORE_KEY,JSON.stringify(fresh)); } catch { memoryState = fresh; return useMemory(); }
   return fresh;
 }
-async function saveCommand(command) {
-  const op = `op_${id()}`;
+async function saveCommand(command,op) {
   if(backend) {
     const r = await query('commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,expectedRevision:state.revision,operationId:op})});
     return r.state;
   }
   const current = await loadState();
-  if(current.revision !== state.revision) throw new DomainError('Demo data changed in another tab. Reload first.','REVISION_CONFLICT');
+  if(current.revision !== state.revision) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
   const updated = applyCommand(current,command,op);
-  localStorage.setItem(STORE_KEY,JSON.stringify(updated));
+  if(storageBlocked) return memoryState = updated;
+  try { localStorage.setItem(STORE_KEY,JSON.stringify(updated)); }
+  catch { throw new DomainError('This browser could not store the change (storage full or blocked).'); }
   return updated;
+}
+function formError(message) {
+  const node = document.querySelector('#form-error');
+  node.textContent = message;
+  node.hidden = !message;
 }
 function notify(message,error=false) {
   const node = document.querySelector('#notice');
@@ -109,8 +126,18 @@ function tasksView() {return `${section('Follow-up queue','Due dates derive from
 function render() {
   const title={overview:'Overview',apiaries:'Apiaries',colonies:'Colonies',detail:'Colony details',activity:'Activity',followups:'Follow-ups'}[view]||'Overview';
   document.querySelector('#page-title').textContent=title;
-  nav.querySelectorAll('button').forEach(btn=>btn.classList.toggle('active',btn.dataset.view===(view==='detail'?'colonies':view)));
+  nav.querySelectorAll('button').forEach(btn=>{
+    const current=btn.dataset.view===(view==='detail'?'colonies':view);
+    btn.classList.toggle('active',current);
+    if(current) btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current');
+  });
   content.innerHTML={overview,apiaries:apiariesView,colonies:coloniesView,detail:detailView,activity:activityView,followups:tasksView}[view]?.()??overview();
+}
+// User-initiated navigation: drop old messages and keep keyboard focus when the clicked control is replaced.
+function openView() {
+  document.querySelector('#notice').hidden=true;
+  render();
+  if(!document.activeElement || document.activeElement===document.body) document.querySelector('#page-title').focus();
 }
 function selectOptions(source,selected) {
   return Object.entries(source).map(([value,label])=>`<option value="${esc(value)}" ${value===selected?'selected':''}>${esc(label)}</option>`).join('');
@@ -125,6 +152,9 @@ function openEditor(kind,entityId) {
   editor={kind,entityId};
   const editing = kind==='edit-inspection' ? state.inspections.find(i=>i.id===entityId) : null;
   if(kind==='edit-inspection' && !editing){notify('Inspection not found.',true);return;}
+  editor.openedAt = editing?.updatedAt;
+  formError('');
+  document.querySelector('#submit-form').disabled = false;
   const colonyId = editing?.colonyId || (kind==='new-inspection'&&state.colonies.some(c=>c.id===entityId)?entityId:state.colonies[0]?.id);
   const on = editing?.date || localToday();
   const isMove = kind==='move';
@@ -147,35 +177,56 @@ function openEditor(kind,entityId) {
 }
 async function handleSubmit(event) {
   event.preventDefault();
-  if(!editor) return;
+  const current=editor;
+  if(!current || current.stale || saving) return;
+  const submit=document.querySelector('#submit-form');
   const data=new FormData(form);
+  saving=true;submit.disabled=true;formError('');
   try {
-    const command=editor.kind==='move' ? {type:'colony.move',data:{colonyId:editor.entityId,toApiaryId:data.get('toApiaryId'),date:data.get('date'),reason:data.get('reason')}} : {
-      type:editor.kind==='edit-inspection'?'inspection.update':'inspection.create',
-      ...(editor.kind==='edit-inspection'?{id:editor.entityId}:{}),
-      data:{colonyId:editor.kind==='edit-inspection'?state.inspections.find(i=>i.id===editor.entityId).colonyId:data.get('colonyId'),date:data.get('date'),queenEvidence:data.get('queenEvidence'),broodFrames:data.get('broodFrames'),stores:data.get('stores'),temperament:data.get('temperament'),notes:data.get('notes'),followUpDate:data.get('followUpDate')}
+    const command=current.kind==='move' ? {type:'colony.move',data:{colonyId:current.entityId,toApiaryId:data.get('toApiaryId'),date:data.get('date'),reason:data.get('reason')}} : {
+      type:current.kind==='edit-inspection'?'inspection.update':'inspection.create',
+      ...(current.kind==='edit-inspection'?{id:current.entityId}:{}),
+      data:{colonyId:current.kind==='edit-inspection'?state.inspections.find(i=>i.id===current.entityId).colonyId:data.get('colonyId'),date:data.get('date'),queenEvidence:data.get('queenEvidence'),broodFrames:data.get('broodFrames'),stores:data.get('stores'),temperament:data.get('temperament'),notes:data.get('notes'),followUpDate:data.get('followUpDate')}
     };
-    state=await saveCommand(command);
-    if(editor.kind==='move') selectedColony=editor.entityId;
+    // Re-sending an unchanged form reuses its operation ID, so a lost response cannot duplicate the record.
+    const payload=JSON.stringify(command);
+    if(current.payload!==payload){current.payload=payload;current.op=`op_${id()}`;}
+    state=await saveCommand(command,current.op);
+    if(current.kind==='move') selectedColony=current.entityId;
     else selectedColony=command.data.colonyId;
     view='detail';
-    dialog.close();editor=null;render();
+    if(editor===current){dialog.close();editor=null;}
+    render();
     notify(command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
-  }catch(e){notify(e.message||'Save failed.',true);}
+  }catch(e){
+    const message=e.code==='REVISION_CONFLICT'?await refreshAfterConflict(current):e.message||'Save failed.';
+    if(editor===current && dialog.open) formError(message); else notify(message,true);
+  }finally{saving=false;submit.disabled=Boolean(editor?.stale);}
 }
-
+async function refreshAfterConflict(current) {
+  try { state=await loadState(); render(); }
+  catch { return 'Data changed elsewhere and could not be refreshed. Reload the page before saving.'; }
+  if(current?.kind==='edit-inspection' && state.inspections.find(i=>i.id===current.entityId)?.updatedAt!==current.openedAt) {
+    current.stale=true;
+    return 'This inspection changed elsewhere. Close this form and reopen it to see the latest values.';
+  }
+  return 'Data changed elsewhere and has been refreshed. Check your entry and save again.';
+}
 document.body.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-view],button[data-action]');
   if(!button) return;
-  if(button.dataset.view){view=button.dataset.view;selectedApiary='';filterText='';render();return;}
+  if(button.dataset.view){view=button.dataset.view;selectedApiary='';filterText='';openView();return;}
   const action=button.dataset.action;
-  if(action==='apiary'){selectedApiary=button.dataset.id;filterText='';view='colonies';render();}
-  else if(action==='colony'){selectedColony=button.dataset.id;view='detail';render();}
+  if(action==='apiary'){selectedApiary=button.dataset.id;filterText='';view='colonies';openView();}
+  else if(action==='colony'){selectedColony=button.dataset.id;view='detail';openView();}
   else if(action==='complete-task') {
-    try {state=await saveCommand({type:'followup.complete',id:button.dataset.id,date:localToday()});render();notify('Follow-up completed; audit event retained.');}
-    catch(e){notify(e.message||'Unable to complete follow-up.',true);}
+    const taskId=button.dataset.id;
+    if(!pendingTaskOps.has(taskId)) pendingTaskOps.set(taskId,`op_${id()}`);
+    button.disabled=true;
+    try {state=await saveCommand({type:'followup.complete',id:taskId,date:localToday()},pendingTaskOps.get(taskId));pendingTaskOps.delete(taskId);render();notify('Follow-up completed; audit event retained.');}
+    catch(e){button.disabled=false;notify(e.code==='REVISION_CONFLICT'?await refreshAfterConflict():e.message||'Unable to complete follow-up.',true);}
   }
-  else if(['new-inspection','edit-inspection','move'].includes(action)) openEditor(action,button.dataset.id);
+  else if(['new-inspection','edit-inspection','move'].includes(action)) openEditor(action,button.dataset.id??(view==='detail'?selectedColony:undefined));
 });
 content.addEventListener('input', e=>{
   if(e.target.id==='colony-search'){
@@ -195,12 +246,19 @@ document.querySelector('#reset-demo').addEventListener('click',async()=>{
   if(!confirm('Reset every change and restore the sample data?')) return;
   try{
     if(backend) state=await query('reset',{method:'POST'});
-    else {localStorage.removeItem(STORE_KEY);state=await loadState();}
+    else {
+      memoryState=null;
+      try { localStorage.removeItem(STORE_KEY); } catch { storageBlocked=true; }
+      state=await loadState();
+    }
     selectedApiary='';selectedColony=null;filterText='';view='overview';render();notify('Synthetic sample data restored.');
   }catch(e){notify(e.message,true);}
 });
 window.addEventListener('storage',e=>{if(!backend && e.key===STORE_KEY) notify('Demo data changed in another tab. Refresh this page before saving.',true);});
 (async()=>{
-  try{state=await loadState();document.querySelector('#mode-label').textContent=backend?'LOCAL SQLITE API':'BROWSER-LOCAL DEMO';render();}
+  try{state=await loadState();document.querySelector('#mode-label').textContent=backend?'LOCAL SQLITE API':'BROWSER-LOCAL DEMO';render();
+    if(storageBlocked) notify('Browser storage is unavailable: changes last only until this page is closed.',true);
+    else if(recovered) notify('Saved demo data was unreadable, so the sample data was restored.',true);
+  }
   catch(e){content.textContent=`Unable to load demo data: ${e.message}`;notify('Local demo startup failed.',true);}
 })();

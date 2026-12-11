@@ -1,0 +1,105 @@
+// Failure and recovery paths, run in both browser-storage and local SQLite modes.
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {chromium} from 'playwright-core';
+import {createApp} from '../src/server.js';
+
+const {server}=createApp();
+server.listen(0,'127.0.0.1');await once(server,'listening');
+const base=`http://127.0.0.1:${server.address().port}/`;
+const executablePath=process.env.CHROME_EXECUTABLE||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/google-chrome');
+const browser=await chromium.launch({headless:true,executablePath,args:['--no-sandbox']});
+const openColony=async(p,id)=>{await p.locator('#navigation button[data-view="colonies"]').click();await p.locator(`button[data-action="colony"][data-id="${id}"]`).click();};
+const reset=async p=>{p.once('dialog',d=>d.accept());await p.locator('#reset-demo').click();await p.getByText('Synthetic sample data restored.').waitFor();};
+async function session(url,options={}) {
+  const ctx=await browser.newContext(options),p=await ctx.newPage(),errors=[];
+  p.on('pageerror',e=>errors.push(e.message));
+  await p.goto(url,{waitUntil:'networkidle'});
+  return {ctx,p,errors};
+}
+try{
+  for(const [mode,url] of [['browser storage',`${base}?offline=1`],['SQLite API',base]]) {
+    const {ctx,p,errors}=await session(url,{viewport:{width:390,height:800}});
+    // Reset is reachable on a phone.
+    await reset(p);
+    // The top-bar button follows the open colony.
+    await openColony(p,'col_202');
+    await p.locator('.header-actions button[data-action="new-inspection"]').click();
+    assert.equal(await p.locator('#f-colonyId').inputValue(),'col_202');
+    // A rejected save explains itself inside the modal.
+    await p.locator('#f-followUpDate').fill('2000-01-01');
+    await p.locator('#submit-form').click();
+    await p.locator('#editor #form-error').filter({hasText:'Follow-up cannot be before'}).waitFor();
+    await p.locator('#cancel-dialog').click();
+    // Keyboard focus survives in-page navigation.
+    await p.locator('#navigation button[data-view="overview"]').click();
+    await p.locator('.content button[data-view="apiaries"]').focus();await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'page-title');
+    assert.equal(await p.locator('#navigation [aria-current="page"]').getAttribute('data-view'),'apiaries');
+
+    // A conflicting write from a second tab refreshes this one and keeps the typed entry.
+    const other=await ctx.newPage();await other.goto(url,{waitUntil:'networkidle'});
+    await openColony(p,'col_101');
+    await p.locator('.detail-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-notes').fill('Kept after conflict');
+    await openColony(other,'col_102');
+    await other.locator('.detail-actions button[data-action="new-inspection"]').click();
+    await other.locator('#submit-form').click();await other.getByText('Inspection saved').waitFor();
+    await p.locator('#submit-form').click();
+    await p.locator('#form-error').filter({hasText:'has been refreshed'}).waitFor();
+    assert.equal(await p.locator('#f-notes').inputValue(),'Kept after conflict');
+    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+
+    // A stale edit is blocked rather than overwriting the other tab's change.
+    await p.locator('button[data-action="edit-inspection"]').first().click();
+    await p.locator('#f-notes').fill('Stale edit');
+    await other.reload({waitUntil:'networkidle'});await openColony(other,'col_101');
+    await other.locator('button[data-action="edit-inspection"]').first().click();
+    await other.locator('#f-notes').fill('Newer edit');
+    await other.locator('#submit-form').click();await other.getByText('Inspection updated; audit').waitFor();
+    await p.locator('#submit-form').click();
+    await p.locator('#form-error').filter({hasText:'reopen it'}).waitFor();
+    assert.equal(await p.locator('#submit-form').isDisabled(),true);
+    assert.deepEqual(errors,[]);
+    console.log(`PASS recovery workflows (${mode})`);
+    await ctx.close();
+  }
+  { // The server commits but the response is lost: saving again must not duplicate the record.
+    const {ctx,p}=await session(base);
+    await reset(p);
+    let dropped=false;
+    await p.route('**/api/commands',async route=>{if(dropped) return route.continue();dropped=true;await route.fetch();await route.abort();});
+    await p.locator('.header-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-notes').fill('Sent twice');
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+    const state=await (await fetch(`${base}api/state`)).json();
+    assert.equal(state.inspections.filter(i=>i.notes==='Sent twice').length,1);
+    console.log('PASS retry after lost response');
+    await ctx.close();
+  }
+  { // Partial saved data is replaced with a visible explanation.
+    const {ctx,p,errors}=await session(`${base}?offline=1`);
+    await p.evaluate(()=>localStorage.setItem('hiveledger-synthetic-v1','{"schemaVersion":1,"colonies":[],"events":[]}'));
+    await p.reload({waitUntil:'networkidle'});
+    await p.getByText('Saved demo data was unreadable').waitFor();
+    assert.equal(await p.locator('.metric-value').first().textContent(),'6');
+    assert.deepEqual(errors,[]);
+    console.log('PASS unreadable storage recovery');
+    await ctx.close();
+  }
+  { // Storage blocked entirely: workflows still run in memory.
+    const ctx=await browser.newContext(),p=await ctx.newPage(),errors=[];
+    p.on('pageerror',e=>errors.push(e.message));
+    await p.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new DOMException('blocked','SecurityError');}}));
+    await p.goto(`${base}?offline=1`,{waitUntil:'networkidle'});
+    await p.getByText('Browser storage is unavailable').waitFor();
+    await p.locator('.header-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-notes').fill('Memory only');
+    await p.locator('#submit-form').click();await p.getByText('Memory only').waitFor();
+    await reset(p);
+    assert.deepEqual(errors,[]);
+    console.log('PASS blocked storage');
+    await ctx.close();
+  }
+}finally{await browser.close();server.close();}
