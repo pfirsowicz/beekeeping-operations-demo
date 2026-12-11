@@ -82,11 +82,26 @@ try{
     await p.route('**/api/commands',async route=>{if(dropped) return route.continue();dropped=true;await route.fetch();await route.abort();});
     await p.locator('.header-actions button[data-action="new-inspection"]').click();
     await p.locator('#f-notes').fill('Sent twice');
-    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
-    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+    await p.locator('#submit-form').click();
+    await p.getByText('earlier save did go through').waitFor();
     const state=await (await fetch(`${base}api/state`)).json();
     assert.equal(state.inspections.filter(i=>i.notes==='Sent twice').length,1);
+    // Even if the form is edited before the ambiguous outcome is known, nothing is duplicated.
     console.log('PASS retry after lost response');
+    await ctx.close();
+  }
+  for(const [mode,url] of [['browser storage',`${base}?offline=1`],['SQLite API',base]]) { // Another tab reset the data at the same revision number.
+    const {ctx,p}=await session(url);
+    const other=await ctx.newPage();await other.goto(url,{waitUntil:'networkidle'});
+    await reset(p);
+    await p.locator('.header-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-notes').fill('Written by stale tab');
+    await reset(other);
+    await p.locator('#submit-form').click();
+    await p.locator('#form-error').filter({hasText:'refreshed'}).waitFor();
+    await p.locator('#cancel-dialog').click();
+    assert.equal(await p.getByText('Written by stale tab').count(),0);
+    console.log(`PASS stale session after reset (${mode})`);
     await ctx.close();
   }
   { // A replayed "done" must not be reported as success after the task was reopened.

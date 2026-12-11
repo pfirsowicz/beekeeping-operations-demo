@@ -12,16 +12,21 @@ Baseline `3bcb8f0`: check, 37/37 tests, audit:public and test:browser passed (No
 
 - Independent review: five findings (legacy future dates, stale follow-up replay, storage warning, non-string enums, timezone-blind test), all fixed.
 
-## Unfinished
-Nothing planned. PR #22 is a draft awaiting owner review.
+## Second assignment (verified; 72 tests on Node 22 and Node 24.24, browser checks pass)
+- Reset generation: stale sessions rejected in both modes (6f634db, UI follows).
+- Ambiguous save: after a no-verdict failure the UI checks whether the operation landed; no duplicate (browser + SQLite).
+- Browser cross-tab: read-check-write serialised with Web Locks where available, plus generation check.
+- Follow-up completion date stored (SQLite `completions` table); inspections cannot be redated after it.
+- Unchanged edits: no audit event, no revision.
+- SQLite: busy_timeout 2s, BUSY -> HTTP 503, atomic reads, race-safe init, upgrade of older DB files.
+- Differential browser/SQLite test over random command sequences.
 
-## Not addressed (owner decision or low value)
-- Reset restarts revision at 0, so a stale session can pass the revision check after a reset.
-- No SQLite busy_timeout for a second process on the same file.
-- Unchanged edits still add an audit event.
-- An edit can date an inspection after its follow-up completion.
-- After a lost response, changing the form and saving again can record a second inspection.
-- Browser-mode revision check across tabs is not locked.
+## Unfinished
+- Second adversarial review (in progress, see git log for fixes).
+
+## Not addressed
+- Web Locks unavailable in some browsers: cross-tab check there is best-effort (revision check only).
+- Opening a database file with a newer schema is not detected.
 
 ## Blocked
 (none)

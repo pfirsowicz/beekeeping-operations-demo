@@ -46,16 +46,28 @@ async function loadState() {
 }
 async function saveCommand(command,op) {
   if(backend) {
-    const r = await query('commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,expectedRevision:state.revision,operationId:op})});
+    const r = await query('commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,expectedRevision:state.revision,expectedGeneration:state.generation,operationId:op})});
     return r.state;
   }
-  const current = await loadState();
-  if(current.revision !== state.revision) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
-  const updated = applyCommand(current,command,op);
-  if(storageBlocked) return memoryState = updated;
-  try { localStorage.setItem(STORE_KEY,JSON.stringify(updated)); }
-  catch { throw new DomainError('This browser could not store the change (storage full or blocked).'); }
-  return updated;
+  // Read-check-write must not interleave with another tab; Web Locks serialise it where supported.
+  const critical = async () => {
+    const current = await loadState();
+    if(current.revision !== state.revision || current.generation !== state.generation) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
+    const updated = applyCommand(current,command,op);
+    if(storageBlocked) return memoryState = updated;
+    try { localStorage.setItem(STORE_KEY,JSON.stringify(updated)); }
+    catch { throw new DomainError('This browser could not store the change (storage full or blocked).'); }
+    return updated;
+  };
+  return navigator.locks ? navigator.locks.request('hiveledger-write',critical) : critical();
+}
+// After a failure with no server verdict (network drop), find out whether the write actually landed.
+async function landed(ops) {
+  try {
+    const fresh = await loadState();
+    if(!ops.some(o=>fresh.events.some(e=>e.operationId===o))) return false;
+    state = fresh; return true;
+  } catch { return false; }
 }
 function formError(message) {
   const node = document.querySelector('#form-error');
@@ -196,7 +208,7 @@ async function handleSubmit(event) {
     };
     // Re-sending an unchanged form reuses its operation ID, so a lost response cannot duplicate the record.
     const payload=JSON.stringify(command);
-    if(current.payload!==payload){current.payload=payload;current.op=`op_${id()}`;}
+    if(current.payload!==payload){current.payload=payload;current.op=`op_${id()}`;(current.ops??=[]).push(current.op);}
     state=await saveCommand(command,current.op);
     if(current.kind==='move') selectedColony=current.entityId;
     else selectedColony=command.data.colonyId;
@@ -205,6 +217,13 @@ async function handleSubmit(event) {
     render();
     notify(command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
   }catch(e){
+    // No error code means no verdict from the server. If an earlier attempt was recorded, saving again would duplicate it.
+    if(!e.code && await landed(current.ops??[])) {
+      if(editor===current){dialog.close();editor=null;}
+      view='detail';selectedColony=current.kind==='move'?current.entityId:state.colonies.some(c=>c.id===form.elements.colonyId?.value)?form.elements.colonyId.value:selectedColony;
+      render();notify('Your earlier save did go through and was not repeated.');
+      return;
+    }
     const message=e.code==='REVISION_CONFLICT'?await refreshAfterConflict(current):e.message||'Save failed.';
     if(editor===current && dialog.open) formError(message); else notify(message,true);
   }finally{saving=false;submit.disabled=Boolean(editor?.stale);}
