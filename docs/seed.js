@@ -1,11 +1,13 @@
 /** Synthetic seed records for the public demo; not operational apiary data. */
+import { localToday } from './domain.js';
+
 const isoDaysAgo = (now, days) => {
   const d = new Date(`${now}T12:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 };
 
-export function makeSeed(today = new Date().toISOString().slice(0,10)) {
+export function makeSeed(today = localToday()) {
   const ago = n => isoDaysAgo(today, n);
   const apiaries = [
     {id:'api_fern', name:'Fern Ridge', region:'Canterbury · Fictional site', description:'Sheltered mixed pasture'},

@@ -1,4 +1,4 @@
-import { applyCommand, DomainError, QUEEN_EVIDENCE, STORES, TEMPERAMENT, colonyInspections, colonyTimeline, findApiary, findColony } from './domain.js';
+import { applyCommand, DomainError, QUEEN_EVIDENCE, STORES, TEMPERAMENT, colonyInspections, colonyTimeline, findApiary, findColony, localToday } from './domain.js';
 import { makeSeed } from './seed.js';
 
 const STORE_KEY = 'hiveledger-synthetic-v1';
@@ -17,7 +17,6 @@ let editor = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateLabel = iso => iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-NZ',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}) : 'Never';
-const todayLocal = () => { const n = new Date(); return new Date(n.getTime()-n.getTimezoneOffset()*60000).toISOString().slice(0,10); };
 const nameOf = id => findApiary(state,id)?.name ?? 'Unknown apiary';
 const codeOf = id => findColony(state,id)?.code ?? 'Unknown colony';
 const newest = id => colonyInspections(state,id)[0];
@@ -30,7 +29,7 @@ async function loadState() {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if(saved && saved.schemaVersion === 1 && Array.isArray(saved.colonies) && Array.isArray(saved.events)) return saved;
   } catch { /* Malformed prior demo state: reset below */ }
-  const fresh = makeSeed(todayLocal());
+  const fresh = makeSeed(localToday());
   localStorage.setItem(STORE_KEY,JSON.stringify(fresh));
   return fresh;
 }
@@ -70,7 +69,7 @@ function eventRows(max=8,colonyId=null) {
 function taskRows(limit=20) {
   const list = state.tasks.filter(t=>t.status==='open').sort((a,b)=>a.dueDate.localeCompare(b.dueDate)).slice(0,limit);
   if(!list.length) return empty('No open follow-ups');
-  return list.map(t=>`<div class="task-row"><span class="event-icon" aria-hidden="true">◷</span><div class="activity-copy"><strong>${esc(codeOf(t.colonyId))} · ${esc(t.title)}</strong><span>Due ${dateLabel(t.dueDate)}</span><button class="inline-link" type="button" data-action="colony" data-id="${esc(t.colonyId)}">View colony →</button> <button class="inline-link" type="button" data-action="complete-task" data-id="${esc(t.id)}">Mark done ✓</button></div><span class="task-tag">${t.dueDate<todayLocal()?'OVERDUE':'OPEN'}</span></div>`).join('');
+  return list.map(t=>`<div class="task-row"><span class="event-icon" aria-hidden="true">◷</span><div class="activity-copy"><strong>${esc(codeOf(t.colonyId))} · ${esc(t.title)}</strong><span>Due ${dateLabel(t.dueDate)}</span><button class="inline-link" type="button" data-action="colony" data-id="${esc(t.colonyId)}">View colony →</button> <button class="inline-link" type="button" data-action="complete-task" data-id="${esc(t.id)}">Mark done ✓</button></div><span class="task-tag">${t.dueDate<localToday()?'OVERDUE':'OPEN'}</span></div>`).join('');
 }
 function apiaryCards(apiaries=state.apiaries) {
   return `<div class="apiary-grid">${apiaries.map(a=>{
@@ -79,7 +78,7 @@ function apiaryCards(apiaries=state.apiaries) {
   }).join('')}</div>`;
 }
 function overview() {
-  const recent=state.inspections.filter(i=>i.date>=new Date(Date.now()-30*86400000).toISOString().slice(0,10)).length;
+  const recent=state.inspections.filter(i=>i.date>=localToday(new Date(Date.now()-30*86400000))).length;
   const tasks=state.tasks.filter(t=>t.status==='open').length;
   return `<section class="hero"><div><span class="eyebrow">FIELD OPERATIONS · PUBLIC DEMO</span><h2>A clearer picture of every colony.</h2><p>Record inspections, track follow-up work and maintain an auditable history of moves between apiaries.</p></div><div class="hero-stat"><b>${state.colonies.filter(c=>c.status==='active').length}</b><small>Active colonies tracked</small></div></section>
   <div class="metric-grid"><div class="metric-card"><span class="metric-label">Active colonies</span><strong class="metric-value">${state.colonies.filter(c=>c.status==='active').length}</strong><span class="metric-foot">Across all sample locations</span></div><div class="metric-card"><span class="metric-label">Apiaries</span><strong class="metric-value">${state.apiaries.length}</strong><span class="metric-foot">Sample sites</span></div><div class="metric-card"><span class="metric-label">Inspections · last 30d</span><strong class="metric-value">${recent}</strong><span class="metric-foot">Structured observations</span></div><div class="metric-card"><span class="metric-label">Open follow-ups</span><strong class="metric-value">${tasks}</strong><span class="metric-foot">Generated from inspections</span></div></div>
@@ -127,16 +126,16 @@ function openEditor(kind,entityId) {
   const editing = kind==='edit-inspection' ? state.inspections.find(i=>i.id===entityId) : null;
   if(kind==='edit-inspection' && !editing){notify('Inspection not found.',true);return;}
   const colonyId = editing?.colonyId || (kind==='new-inspection'&&state.colonies.some(c=>c.id===entityId)?entityId:state.colonies[0]?.id);
-  const on = editing?.date || todayLocal();
+  const on = editing?.date || localToday();
   const isMove = kind==='move';
   document.querySelector('#dialog-title').textContent=isMove?'Move colony':editing?'Edit inspection':'Record inspection';
   document.querySelector('#submit-form').textContent=isMove?'Confirm move':editing?'Save changes':'Save inspection';
   fields.innerHTML=isMove?`
     <div class="form-fields"><p class="form-hint">The move updates the current site and preserves an immutable source→destination history event.</p>
     ${field('Colony','colony',codeOf(entityId),'text','disabled')}
-    <div class="field-grid">${field('Move date','date',todayLocal(),'date','required')}${choose('Destination apiary','toApiaryId',Object.fromEntries(state.apiaries.filter(a=>a.id!==findColony(state,entityId)?.apiaryId).map(a=>[a.id,a.name])),state.apiaries.find(a=>a.id!==findColony(state,entityId)?.apiaryId)?.id)}</div>
+    <div class="field-grid">${field('Move date','date',localToday(),'date',`required max="${localToday()}"`)}${choose('Destination apiary','toApiaryId',Object.fromEntries(state.apiaries.filter(a=>a.id!==findColony(state,entityId)?.apiaryId).map(a=>[a.id,a.name])),state.apiaries.find(a=>a.id!==findColony(state,entityId)?.apiaryId)?.id)}</div>
     <div class="field"><label for="f-reason">Reason</label><textarea id="f-reason" name="reason" maxlength="300" placeholder="Reason for relocation"></textarea></div></div>` : `
-    <div class="form-fields"><div class="field-grid">${choose('Colony','colonyId',Object.fromEntries(state.colonies.map(c=>[c.id,`${c.code} · ${nameOf(c.apiaryId)}`])),colonyId)}${field('Inspection date','date',on,'date','required')}</div>
+    <div class="form-fields"><div class="field-grid">${choose('Colony','colonyId',Object.fromEntries(state.colonies.map(c=>[c.id,`${c.code} · ${nameOf(c.apiaryId)}`])),colonyId)}${field('Inspection date','date',on,'date',`required max="${localToday()}"`)}</div>
     <div class="field-grid">${choose('Queen observation','queenEvidence',QUEEN_EVIDENCE,editing?.queenEvidence??'unknown')}${field('Brood frames (0–10)','broodFrames',editing?.broodFrames??'','number','min="0" max="10" step="1" placeholder="Unknown"')}</div>
     <div class="field-grid">${choose('Stores','stores',STORES,editing?.stores??'unknown')}${choose('Temperament','temperament',TEMPERAMENT,editing?.temperament??'unknown')}</div>
     <div class="field"><label for="f-notes">Inspection notes</label><textarea id="f-notes" name="notes" maxlength="1000" placeholder="Observed conditions, next actions…">${esc(editing?.notes??'')}</textarea></div>
@@ -173,7 +172,7 @@ document.body.addEventListener('click',async event=>{
   if(action==='apiary'){selectedApiary=button.dataset.id;filterText='';view='colonies';render();}
   else if(action==='colony'){selectedColony=button.dataset.id;view='detail';render();}
   else if(action==='complete-task') {
-    try {state=await saveCommand({type:'followup.complete',id:button.dataset.id,date:todayLocal()});render();notify('Follow-up completed; audit event retained.');}
+    try {state=await saveCommand({type:'followup.complete',id:button.dataset.id,date:localToday()});render();notify('Follow-up completed; audit event retained.');}
     catch(e){notify(e.message||'Unable to complete follow-up.',true);}
   }
   else if(['new-inspection','edit-inspection','move'].includes(action)) openEditor(action,button.dataset.id);
