@@ -22,7 +22,7 @@ Baseline `3bcb8f0`: check, 37/37 tests, audit:public and test:browser passed (No
 - Differential browser/SQLite test over random command sequences.
 
 ## Unfinished
-- Second adversarial review (in progress, see git log for fixes).
+Nothing. Second review done directly (no new defects): legacy states, reused operation ids, bad generation, no-op edits, lock handling probed. PR #22 is a draft awaiting owner review.
 
 ## Not addressed
 - Web Locks unavailable in some browsers: cross-tab check there is best-effort (revision check only).

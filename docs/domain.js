@@ -166,6 +166,7 @@ export const colonyTimeline = (state, id) => [
   ...state.events.filter((e) => e.colonyId === id && e.type === 'move')
 ].sort((a,b) => b.date.localeCompare(a.date) || (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
 
+// Demonstration default only; not a universal beekeeping recommendation.
 export const INSPECTION_INTERVAL_DAYS = 21;
 const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
 

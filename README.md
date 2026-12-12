@@ -17,7 +17,7 @@ A small public demo of workflows from a separate app I use to manage my apiaries
 - Browse apiaries and colonies, and record inspections.
 - Create and complete follow-up tasks.
 - Move colonies and review their history.
-- See which colonies need attention: overdue follow-up, low stores, queen and eggs not seen, or no inspection in 21 days.
+- See which colonies need attention: overdue follow-up, low stores, queen and eggs not seen, or no inspection in 21 days. The 21-day interval (`INSPECTION_INTERVAL_DAYS`) is an arbitrary demonstration default, not a beekeeping recommendation; the list is a record-keeping prompt only.
 
 ## Run locally
 
