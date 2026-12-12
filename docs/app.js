@@ -207,6 +207,8 @@ async function handleSubmit(event) {
   if(!current || current.stale || saving) return;
   const submit=document.querySelector('#submit-form');
   const data=new FormData(form);
+  // Disabling the focused Save button drops keyboard focus out of the form; remember to give it back.
+  const saveHadFocus=document.activeElement===submit;
   saving=true;submit.disabled=true;formError('');
   // An earlier send with no verdict (network drop) may or may not have been applied, and may still be in flight.
   // Until the server answers for that operation ID, only that exact operation is sent again: it is replayed
@@ -241,7 +243,12 @@ async function handleSubmit(event) {
       if(retrying) message=`Your earlier save was not recorded. ${message}`;
     }
     if(editor===current && dialog.open) formError(message); else notify(message,true);
-  }finally{saving=false;submit.disabled=Boolean(editor?.stale);}
+  }finally{
+    saving=false;submit.disabled=Boolean(editor?.stale);
+    // Only while this form is still open, and never away from a control the user has since moved to.
+    if(saveHadFocus && editor===current && dialog.open && [submit,dialog,document.body].includes(document.activeElement))
+      (submit.disabled?document.querySelector('#cancel-dialog'):submit).focus();
+  }
 }
 async function refreshAfterConflict(current) {
   try { state=await loadState(); render(); }
