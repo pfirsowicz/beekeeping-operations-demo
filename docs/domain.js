@@ -138,7 +138,8 @@ export function applyCommand(state, command, operationId, { today = localToday()
     // A legacy future-dated inspection has no meaningful date to compare with, so it must not block completion.
     if (!source || (source.date <= today && onDate < source.date)) fail('Completion cannot predate its inspection.', 'CHRONOLOGY');
     task.status = 'done';
-    task.completedDate = onDate;
+    // The earliest completion stays on record: reopening and completing again must not loosen the chronology.
+    task.completedDate = task.completedDate && task.completedDate < onDate ? task.completedDate : onDate;
     next.events.push({ id:`evt_${operationId}`, colonyId:task.colonyId, type:'followup-done', date:onDate, summary:'Follow-up completed', operationId, createdAt:time });
   } else if (command.type === 'colony.move') {
     const input = command.data;

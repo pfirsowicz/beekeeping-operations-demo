@@ -220,3 +220,25 @@ test('a follow-up on a legacy future-dated inspection can still be completed tod
   store.db.exec("UPDATE inspections SET date='2999-10-20' WHERE id='ins_op_a'");
   assert.equal(store.execute({ type:'followup.complete', id:'task_ins_op_a', date:localToday() }, { operationId:'op_c', expectedRevision:1, expectedGeneration:gen(store) }).state.tasks.find((x) => x.id === 'task_ins_op_a').status, 'done');
 });
+
+test('a later completion never erases an earlier one from the chronology, in either mode', (t) => {
+  const redate = (date) => update({ date, followUpDate:'2026-10-30' });
+  const tooLate = (e) => e.code === 'CHRONOLOGY' && /\(2026-10-21\)/.test(e.message);
+  // complete on the 21st, reopen, complete again on the 23rd
+  let state = run(run(makeSeed(TODAY), create(), 'op_a'), complete('2026-10-21'), 'op_c1');
+  state = run(state, update({ followUpDate:'2026-10-30' }), 'op_r');
+  state = run(state, complete('2026-10-23'), 'op_c2');
+  assert.throws(() => run(state, redate('2026-10-22'), 'op_d'), tooLate);
+  assert.doesNotThrow(() => run(state, redate('2026-10-21'), 'op_e'));
+  // the later completion recorded first, then an earlier one: the earlier date governs
+  let other = run(run(makeSeed(TODAY), create(), 'op_a'), complete('2026-10-23'), 'op_c1');
+  other = run(other, update({ followUpDate:'2026-10-30' }), 'op_r');
+  other = run(other, complete('2026-10-21'), 'op_c2');
+  assert.throws(() => run(other, redate('2026-10-22'), 'op_d'), tooLate);
+
+  const store = open(t);
+  const send = (command, op) => store.execute(command, { operationId:op, expectedRevision:store.read().revision, expectedGeneration:gen(store) });
+  send(create(), 'op_a'); send(complete('2026-10-21'), 'op_c1'); send(update({ followUpDate:'2026-10-30' }), 'op_r'); send(complete('2026-10-23'), 'op_c2');
+  assert.equal(store.read().tasks.find((x) => x.id === 'task_ins_op_a').completedDate, '2026-10-21');
+  assert.throws(() => send(redate('2026-10-22'), 'op_d'), tooLate);
+});
