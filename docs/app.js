@@ -1,4 +1,4 @@
-import { applyCommand, DomainError, QUEEN_EVIDENCE, STORES, TEMPERAMENT, colonyInspections, colonyTimeline, findApiary, findColony, localToday, attentionList, INSPECTION_INTERVAL_DAYS } from './domain.js';
+import { applyCommand, receiptStatus, DomainError, QUEEN_EVIDENCE, STORES, TEMPERAMENT, colonyInspections, colonyTimeline, findApiary, findColony, localToday, attentionList, INSPECTION_INTERVAL_DAYS } from './domain.js';
 import { makeSeed } from './seed.js';
 
 const STORE_KEY = 'hiveledger-synthetic-v1';
@@ -31,8 +31,12 @@ const id = () => crypto.randomUUID();
 const isStoredState = s => s?.schemaVersion === 1 && Number.isInteger(s.revision) && ['apiaries','colonies','inspections','events','tasks'].every(k=>Array.isArray(s[k]));
 // Without usable browser storage the demo still runs, holding changes in memory only.
 function useMemory() { storageBlocked = true; return memoryState ??= makeSeed(); }
-async function loadState() {
-  if (backend) return await query('state');
+// Every browser-storage write, including re-seeding and reset, runs inside this lock (where Web Locks exist);
+// without it, cross-tab protection is best-effort (revision and generation checks only). Locks are not reentrant,
+// so code already inside it calls storedOrSeed() directly rather than loadState().
+const withWriteLock = (work) => navigator.locks ? navigator.locks.request('hiveledger-write',work) : Promise.resolve().then(work);
+// Synchronous. Callers that may write (the seeding paths) must hold the write lock.
+function storedOrSeed() {
   if (storageBlocked) return useMemory();
   let raw;
   try { raw = localStorage.getItem(STORE_KEY); } catch { return useMemory(); }
@@ -44,36 +48,30 @@ async function loadState() {
   try { localStorage.setItem(STORE_KEY,JSON.stringify(fresh)); } catch { memoryState = fresh; return useMemory(); }
   return fresh;
 }
-async function saveCommand(command,op) {
+async function loadState() {
+  if (backend) return await query('state');
+  return withWriteLock(storedOrSeed);
+}
+// `attempt` pins what an earlier, unresolved send used, so a retry is the same operation byte for byte.
+async function saveCommand(command,op,{expectedRevision=state.revision,expectedGeneration=state.generation}={}) {
   if(backend) {
-    const r = await query('commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,expectedRevision:state.revision,expectedGeneration:state.generation,operationId:op})});
+    const r = await query('commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,expectedRevision,expectedGeneration,operationId:op})});
     return r.state;
   }
-  // Read-check-write must not interleave with another tab; Web Locks serialise it where supported.
-  const critical = async () => {
-    const current = await loadState();
-    if(current.revision !== state.revision || current.generation !== state.generation) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
+  return withWriteLock(() => {
+    const current = storedOrSeed();
+    // Same order as the SQLite store: generation, then receipt (replay or conflict), then revision.
+    if(current.generation !== expectedGeneration) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
+    const status = receiptStatus(current,op,command);
+    if(status === 'conflict') throw new DomainError('Operation ID was already used for a different command.','CONFLICT');
+    if(status === 'replay') return current;
+    if(current.revision !== expectedRevision) throw new DomainError('Demo data changed in another tab.','REVISION_CONFLICT');
     const updated = applyCommand(current,command,op);
     if(storageBlocked) return memoryState = updated;
     try { localStorage.setItem(STORE_KEY,JSON.stringify(updated)); }
     catch { throw new DomainError('This browser could not store the change (storage full or blocked).'); }
     return updated;
-  };
-  return navigator.locks ? navigator.locks.request('hiveledger-write',critical) : critical();
-}
-// After a failure with no server verdict (network drop), find out whether the write actually landed.
-// Returns true (it landed), false (it did not), or null (could not find out).
-async function landed(ops) {
-  try {
-    const fresh = await loadState();
-    if(!ops.some(o=>fresh.events.some(e=>e.operationId===o))) return false;
-    state = fresh; return true;
-  } catch { return null; }
-}
-function finishLanded(current) {
-  if(editor===current){dialog.close();editor=null;}
-  view='detail';selectedColony=current.kind==='move'?current.entityId:state.colonies.some(c=>c.id===form.elements.colonyId?.value)?form.elements.colonyId.value:selectedColony;
-  render();notify('Your earlier save did go through and was not repeated.');
+  });
 }
 function formError(message) {
   const node = document.querySelector('#form-error');
@@ -206,38 +204,38 @@ async function handleSubmit(event) {
   const submit=document.querySelector('#submit-form');
   const data=new FormData(form);
   saving=true;submit.disabled=true;formError('');
+  // An earlier send with no verdict (network drop) may or may not have been applied, and may still be in flight.
+  // Until the server answers for that operation ID, only that exact operation is sent again: it is replayed
+  // if it was applied, applied now if not, and rejected if the data moved on. Edited form contents wait.
+  const retrying=current.attempt??null;
   try {
-    // An earlier attempt had no verdict. Settle it before sending anything new, or an edited form would be recorded twice.
-    if(current.unresolved) {
-      const known=await landed(current.ops??[]);
-      if(known===true) {finishLanded(current);return;}
-      if(known===null) {formError('Could not confirm whether your earlier save went through. Check the connection and try again.');return;}
-      current.unresolved=false;
-    }
-    const command=current.kind==='move' ? {type:'colony.move',data:{colonyId:current.entityId,toApiaryId:data.get('toApiaryId'),date:data.get('date'),reason:data.get('reason')}} : {
+    const command=retrying?.command??(current.kind==='move' ? {type:'colony.move',data:{colonyId:current.entityId,toApiaryId:data.get('toApiaryId'),date:data.get('date'),reason:data.get('reason')}} : {
       type:current.kind==='edit-inspection'?'inspection.update':'inspection.create',
       ...(current.kind==='edit-inspection'?{id:current.entityId}:{}),
       data:{colonyId:current.kind==='edit-inspection'?state.inspections.find(i=>i.id===current.entityId).colonyId:data.get('colonyId'),date:data.get('date'),queenEvidence:data.get('queenEvidence'),broodFrames:data.get('broodFrames'),stores:data.get('stores'),temperament:data.get('temperament'),notes:data.get('notes'),followUpDate:data.get('followUpDate')}
-    };
-    // Re-sending an unchanged form reuses its operation ID, so a lost response cannot duplicate the record.
-    const payload=JSON.stringify(command);
-    if(current.payload!==payload){current.payload=payload;current.op=`op_${id()}`;(current.ops??=[]).push(current.op);}
+    });
+    const attempt=retrying??{command,op:`op_${id()}`,expectedRevision:state.revision,expectedGeneration:state.generation};
+    current.attempt=attempt;
     const revisionBefore=state.revision;
-    state=await saveCommand(command,current.op);
+    state=await saveCommand(attempt.command,attempt.op,attempt);
+    current.attempt=null;
     const unchanged=state.revision===revisionBefore;
     if(current.kind==='move') selectedColony=current.entityId;
     else selectedColony=command.data.colonyId;
     view='detail';
     if(editor===current){dialog.close();editor=null;}
     render();
-    notify(unchanged?'No changes to save; nothing was recorded.':command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
+    notify(unchanged?'No changes to save; nothing was recorded.':retrying?'Your earlier save is confirmed and was recorded as originally submitted. Reopen the entry to edit it further.':command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
   }catch(e){
-    // No error code means no verdict from the server. If an earlier attempt was recorded, saving again would duplicate it.
+    let message;
     if(!e.code) {
-      if(await landed(current.ops??[])===true) {finishLanded(current);return;}
-      current.unresolved=true;
+      // No verdict: keep the attempt pinned and say what will happen next.
+      message='The save may not have reached the demo data. Press Save again to retry it exactly as submitted; changes made to the form since are not sent until it is confirmed.';
+    } else {
+      current.attempt=null;
+      message=e.code==='REVISION_CONFLICT'?await refreshAfterConflict(current):e.message||'Save failed.';
+      if(retrying) message=`Your earlier save was not recorded. ${message}`;
     }
-    const message=e.code==='REVISION_CONFLICT'?await refreshAfterConflict(current):e.message||'Save failed.';
     if(editor===current && dialog.open) formError(message); else notify(message,true);
   }finally{saving=false;submit.disabled=Boolean(editor?.stale);}
 }
@@ -287,11 +285,11 @@ document.querySelector('#reset-demo').addEventListener('click',async()=>{
   if(!confirm('Reset every change and restore the sample data?')) return;
   try{
     if(backend) state=await query('reset',{method:'POST'});
-    else {
+    else state=await withWriteLock(()=>{
       memoryState=null;
       try { localStorage.removeItem(STORE_KEY); } catch { storageBlocked=true; }
-      state=await loadState();
-    }
+      return storedOrSeed();
+    });
     selectedApiary='';selectedColony=null;filterText='';view='overview';render();notify('Synthetic sample data restored.');
   }catch(e){notify(e.message,true);}
 });

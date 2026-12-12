@@ -75,37 +75,89 @@ try{
     console.log(`PASS recovery workflows (${mode})`);
     await ctx.close();
   }
-  { // The server commits but the response is lost: saving again must not duplicate the record.
+  // Ambiguous saves. `deliver` says what happened to the first send: it reached the server and committed
+  // before its response was lost ('landed'), or it never reached the server yet ('inflight', delivered later).
+  const api=async(path,init)=>(await fetch(`${base}api/${path}`,init)).json();
+  const count=async notes=>(await api('state')).inspections.filter(i=>i.notes===notes).length;
+  const newEntry=async(p,notes)=>{await p.locator('.header-actions button[data-action="new-inspection"]').click();await p.locator('#f-notes').fill(notes);};
+  const lostFirstSend=async(p,mode)=>{
+    const held={};
+    await p.route('**/api/commands',async route=>{
+      if(held.body!==undefined) return route.continue();
+      held.body=route.request().postData();
+      if(mode==='landed') await route.fetch();
+      await route.abort();
+    });
+    return held;
+  };
+  const deliverLater=held=>fetch(`${base}api/commands`,{method:'POST',headers:{'Content-Type':'application/json'},body:held.body}).then(r=>r.json());
+  for(const mode of ['landed','inflight']) {
+    for(const confirmationReadsFail of [false,true]) {
+      const {ctx,p}=await session(base);
+      await reset(p);
+      const held=await lostFirstSend(p,mode);
+      if(confirmationReadsFail) await p.route('**/api/state',route=>route.abort());
+      await newEntry(p,'Original entry');
+      await p.locator('#submit-form').click();
+      await p.locator('#form-error:not([hidden])').waitFor();
+      // The form is edited while the outcome is unknown; those edits must never create a second record.
+      await p.locator('#f-notes').fill('Edited entry');
+      if(mode==='inflight') assert.equal(await count('Original entry'),0);
+      await p.locator('#submit-form').click();
+      await p.getByText('earlier save is confirmed').waitFor();
+      if(mode==='inflight') assert.equal((await deliverLater(held)).replayed,true); // the late original must not apply twice
+      assert.equal(await count('Original entry'),1,`${mode} reads-fail=${confirmationReadsFail}`);
+      assert.equal(await count('Edited entry'),0);
+      console.log(`PASS ambiguous save, first send ${mode}, confirmation reads ${confirmationReadsFail?'fail':'work'}`);
+      await ctx.close();
+    }
+  }
+  { // The original reaches the server only after the retry did.
     const {ctx,p}=await session(base);
     await reset(p);
-    let dropped=false;
-    await p.route('**/api/commands',async route=>{if(dropped) return route.continue();dropped=true;await route.fetch();await route.abort();});
-    await p.locator('.header-actions button[data-action="new-inspection"]').click();
-    await p.locator('#f-notes').fill('Sent twice');
-    await p.locator('#submit-form').click();
-    await p.getByText('earlier save did go through').waitFor();
-    const state=await (await fetch(`${base}api/state`)).json();
-    assert.equal(state.inspections.filter(i=>i.notes==='Sent twice').length,1);
-    // Even if the form is edited before the ambiguous outcome is known, nothing is duplicated.
-    console.log('PASS retry after lost response');
+    const held=await lostFirstSend(p,'inflight');
+    await newEntry(p,'Original entry');
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    assert.equal((await deliverLater(held)).replayed,false); // lands now, before the retry
+    await p.locator('#f-notes').fill('Edited entry');
+    await p.locator('#submit-form').click();await p.getByText('earlier save is confirmed').waitFor();
+    assert.equal(await count('Original entry'),1);assert.equal(await count('Edited entry'),0);
+    console.log('PASS ambiguous save, original delivered before retry');
     await ctx.close();
   }
-  { // Compound: the write lands, its response is lost, and the confirmation lookup also fails; the form is then edited and saved again.
+  { // An unchanged edit is committed (no-op receipt) and its response is lost: the retry succeeds quietly.
     const {ctx,p}=await session(base);
     await reset(p);
-    let posts=0,gets=0;
-    await p.route('**/api/commands',async route=>{if(posts++>0) return route.continue();await route.fetch();await route.abort();});
-    await p.route('**/api/state',async route=>{if(posts>0&&gets++===0) return route.abort();return route.continue();});
-    await p.locator('.header-actions button[data-action="new-inspection"]').click();
-    await p.locator('#f-notes').fill('Original entry');
-    await p.locator('#submit-form').click();
-    await p.locator('#form-error:not([hidden])').waitFor();
+    await openColony(p,'col_102');
+    const before=(await api('state')).revision;
+    await lostFirstSend(p,'landed');
+    await p.locator('button[data-action="edit-inspection"][data-id="ins_seed_3"]').click();
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    await p.locator('#submit-form').click();await p.getByText('No changes to save').waitFor();
+    assert.equal((await api('state')).revision,before);
+    console.log('PASS ambiguous unchanged edit');
+    await ctx.close();
+  }
+  { // The first send never arrived and the data then moved on: the retry is refused, nothing is recorded, and a fresh save works.
+    const {ctx,p}=await session(base);
+    await reset(p);
+    const held=await lostFirstSend(p,'inflight');
+    await newEntry(p,'Original entry');
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    const other=await ctx.newPage();await other.goto(base,{waitUntil:'networkidle'});
+    await openColony(other,'col_102');
+    await other.locator('.detail-actions button[data-action="new-inspection"]').click();
+    await other.locator('#submit-form').click();await other.getByText('Inspection saved').waitFor();
     await p.locator('#f-notes').fill('Edited entry');
     await p.locator('#submit-form').click();
-    await p.getByText('earlier save did go through').waitFor();
-    const state=await (await fetch(`${base}api/state`)).json();
-    assert.deepEqual(state.inspections.filter(i=>/entry$/.test(i.notes)).map(i=>i.notes),['Original entry']);
-    console.log('PASS lost response with failed confirmation');
+    await p.locator('#form-error').filter({hasText:'earlier save was not recorded'}).waitFor();
+    assert.equal(await count('Original entry'),0);
+    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+    assert.equal(await count('Edited entry'),1);
+    // The late original is now refused rather than applied behind the user's back.
+    const late=await fetch(`${base}api/commands`,{method:'POST',headers:{'Content-Type':'application/json'},body:held.body});
+    assert.equal(late.status,409);assert.equal(await count('Original entry'),0);
+    console.log('PASS ambiguous save then conflicting write');
     await ctx.close();
   }
   for(const [mode,url] of [['browser storage',`${base}?offline=1`],['SQLite API',base]]) { // Another tab reset the data at the same revision number.
@@ -149,6 +201,39 @@ try{
     await done().click();await p.getByText('Mark it done again').waitFor();
     await done().click();await p.getByText('Follow-up completed; audit').waitFor();
     console.log('PASS stale follow-up replay');
+    await ctx.close();
+  }
+  { // State-replacing operations (reset, first-run seeding) honour the same write lock as saves.
+    const url=`${base}?offline=1`;
+    const {ctx,p}=await session(url);
+    const holder=await ctx.newPage();await holder.goto(url,{waitUntil:'networkidle'});
+    // evaluate() resolves once the lock callback has run, so the lock is held when it returns.
+    await holder.evaluate(()=>new Promise(ready=>{navigator.locks.request('hiveledger-write',()=>new Promise(r=>{window.release=r;ready();}));}));
+    await newEntry(p,'Marker entry');
+    await p.locator('#submit-form').click();
+    await p.waitForTimeout(400);
+    assert.equal(await p.getByText('Inspection saved').count(),0,'save must wait for the lock');
+    await holder.evaluate(()=>window.release());
+    await p.getByText('Inspection saved').waitFor();
+    // reset waits too
+    await holder.evaluate(()=>new Promise(ready=>{navigator.locks.request('hiveledger-write',()=>new Promise(r=>{window.release=r;ready();}));}));
+    p.once('dialog',d=>d.accept());
+    await p.locator('#reset-demo').click();
+    await p.waitForTimeout(500);
+    assert.equal(await p.getByText('Synthetic sample data restored.').count(),0,'reset must wait for the lock');
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('hiveledger-synthetic-v1')).inspections.some(i=>i.notes==='Marker entry')),true,'data untouched while locked');
+    await holder.evaluate(()=>window.release());
+    await p.getByText('Synthetic sample data restored.').waitFor();
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('hiveledger-synthetic-v1')).inspections.some(i=>i.notes==='Marker entry')),false);
+    // first-run seeding waits as well
+    await p.evaluate(()=>localStorage.removeItem('hiveledger-synthetic-v1'));
+    await holder.evaluate(()=>new Promise(ready=>{navigator.locks.request('hiveledger-write',()=>new Promise(r=>{window.release=r;ready();}));}));
+    const fresh=await ctx.newPage();await fresh.goto(url,{waitUntil:'domcontentloaded'});
+    await fresh.waitForTimeout(500);
+    assert.equal(await fresh.evaluate(()=>localStorage.getItem('hiveledger-synthetic-v1')),null,'seeding must wait for the lock');
+    await holder.evaluate(()=>window.release());
+    await fresh.locator('.metric-value').first().waitFor();
+    console.log('PASS write lock covers save, reset and seeding');
     await ctx.close();
   }
   { // Partial saved data is replaced with a visible explanation.
