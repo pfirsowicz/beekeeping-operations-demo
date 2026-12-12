@@ -74,7 +74,8 @@ test('an inspection cannot be redated after its follow-up was completed, in eith
 });
 test('saving an inspection unchanged adds no audit event or revision, in either mode', (t) => {
   const state = run(makeSeed(TODAY), create(), 'op_a');
-  assert.deepEqual(run(state, update(), 'op_b'), state);
+  const { receipts, ...records } = run(state, update(), 'op_b');
+  assert.deepEqual(records, (({ receipts:_, ...rest }) => rest)(state));
   const store = open(t);
   store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) });
   const before = store.read();
@@ -241,4 +242,37 @@ test('a later completion never erases an earlier one from the chronology, in eit
   send(create(), 'op_a'); send(complete('2026-10-21'), 'op_c1'); send(update({ followUpDate:'2026-10-30' }), 'op_r'); send(complete('2026-10-23'), 'op_c2');
   assert.equal(store.read().tasks.find((x) => x.id === 'task_ins_op_a').completedDate, '2026-10-21');
   assert.throws(() => send(redate('2026-10-22'), 'op_d'), tooLate);
+});
+
+test('operation IDs mean the same in both modes: reserved by any accepted command, replayed only when identical', (t) => {
+  const store = open(t);
+  let memory = store.read();
+  const both = (command, op) => {
+    let browser, api;
+    try { browser = applyCommand(memory, command, op, { today:localToday() }); } catch (e) { browser = e.code; }
+    try { api = store.execute(command, { operationId:op, expectedRevision:memory.revision, expectedGeneration:gen(store) }).state; } catch (e) { api = e.code; }
+    return [browser, api];
+  };
+  const base = { colonyId:'col_101', date:localToday(), queenEvidence:'seen', broodFrames:3, stores:'high', temperament:'calm', notes:'n', followUpDate:null };
+  const first = { type:'inspection.create', data:base };
+  let [b, a] = both(first, 'op_1'); memory = b; assert.equal(a.revision, 1);
+  const noop = { type:'inspection.update', id:'ins_op_1', data:base };
+  [b, a] = both(noop, 'op_2');                       // changes nothing, still reserves op_2
+  assert.equal(b.revision, 1); assert.equal(a.revision, 1); memory = b;
+  const other = { type:'colony.move', data:{ colonyId:'col_102', toApiaryId:'api_hill', date:localToday() } };
+  assert.deepEqual(both(other, 'op_2'), ['CONFLICT', 'CONFLICT']);   // different command, reserved ID
+  assert.deepEqual(both(other, 'op_1'), ['CONFLICT', 'CONFLICT']);
+  const [replayB, replayA] = both(noop, 'op_2');     // identical command replays
+  assert.equal(replayB, memory); assert.equal(replayA.revision, 1);
+  // replay still works after the data moved on
+  [b, a] = both(other, 'op_3'); memory = b;
+  assert.equal(b.revision, 2); assert.equal(a.revision, 2);
+  const again = applyCommand(memory, noop, 'op_2', { today:localToday() });
+  assert.equal(again, memory);
+  assert.equal(store.execute(noop, { operationId:'op_2', expectedRevision:1, expectedGeneration:gen(store) }).replayed, true);
+});
+test('an operation ID that exists only as an audit event (pre-receipt data) counts as taken', () => {
+  const state = run(makeSeed(TODAY), create(), 'op_a');
+  delete state.receipts;
+  assert.throws(() => run(state, create(), 'op_a'), (e) => e.code === 'CONFLICT');
 });

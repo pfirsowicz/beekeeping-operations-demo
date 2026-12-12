@@ -95,12 +95,29 @@ export function validateInspection(state, payload, editingId = null, today = loc
 }
 
 /** Immutable command application shared by the browser and local REST backend. */
+/**
+ * Operation-ID semantics, identical in browser storage and SQLite:
+ * the first command submitted under an ID reserves it, even if that command changed nothing.
+ * Submitting the identical command again is a replay (the current state comes back, nothing changes);
+ * any different command under that ID is a CONFLICT. Reservations end when the data is reset.
+ * Browser mode keeps them in `state.receipts`; SQLite keeps them in its `operations` table.
+ * Data stored before receipts existed has none: an ID seen only in an audit event is treated as taken.
+ */
+export function receiptStatus(state, operationId, command) {
+  const recorded = state.receipts?.[operationId];
+  if (recorded === undefined) return state.events.some((e) => e.operationId === operationId) ? 'conflict' : 'new';
+  return recorded === JSON.stringify(command) ? 'replay' : 'conflict';
+}
+const withReceipt = (next, operationId, command) => { next.receipts = { ...next.receipts, [operationId]: JSON.stringify(command) }; return next; };
+
 export function applyCommand(state, command, operationId, { today = localToday() } = {}) {
   if (!state || state.schemaVersion !== 1) fail('Unsupported demo data version.');
   if (!command || typeof command !== 'object' || Array.isArray(command)) fail('Command is required.');
   idCheck(operationId);
   if (!['inspection.create', 'inspection.update', 'colony.move', 'followup.complete'].includes(command.type)) fail('Unsupported command.');
-  if (state.events.some((e) => e.operationId === operationId)) fail('Operation ID was already used.', 'CONFLICT');
+  const status = receiptStatus(state, operationId, command);
+  if (status === 'conflict') fail('Operation ID was already used for a different command.', 'CONFLICT');
+  if (status === 'replay') return state;
   const next = structuredClone(state);
   const time = nextTimestamp(state);
   if (command.type === 'inspection.create') {
@@ -120,7 +137,7 @@ export function applyCommand(state, command, operationId, { today = localToday()
     const task = next.tasks.find((t) => t.inspectionId === id);
     if (task?.completedDate && input.date > task.completedDate) fail(`Inspection cannot be after its follow-up was completed (${task.completedDate}).`, 'CHRONOLOGY');
     // Nothing differs: no audit event and no new revision.
-    if (!Object.keys(changed).length) return state;
+    if (!Object.keys(changed).length) return withReceipt(next, operationId, command);
     Object.assign(existing, input, { updatedAt: time });
     // Only a changed follow-up date touches the task; other corrections must not reopen completed work.
     if (Object.hasOwn(changed, 'followUpDate')) {
@@ -157,7 +174,7 @@ export function applyCommand(state, command, operationId, { today = localToday()
     next.events.push({ id: `evt_${operationId}`, type: 'move', colonyId: colony.id, fromApiaryId, toApiaryId, date: onDate, summary: text(input.reason ?? '', 300) || 'Colony relocated', operationId, createdAt: time });
   }
   next.revision = state.revision + 1;
-  return next;
+  return withReceipt(next, operationId, command);
 }
 
 export const findColony = (state, id) => state.colonies.find((c) => c.id === id);
