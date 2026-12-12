@@ -135,7 +135,8 @@ export function applyCommand(state, command, operationId, { today = localToday()
     if (task.status !== 'open') fail('Only an open follow-up can be completed.', 'CONFLICT');
     const onDate = notFuture(date(command.date, 'completion date'), today, 'Completion date');
     const source = next.inspections.find((i) => i.id === task.inspectionId);
-    if (!source || onDate < source.date) fail('Completion cannot predate its inspection.', 'CHRONOLOGY');
+    // A legacy future-dated inspection has no meaningful date to compare with, so it must not block completion.
+    if (!source || (source.date <= today && onDate < source.date)) fail('Completion cannot predate its inspection.', 'CHRONOLOGY');
     task.status = 'done';
     task.completedDate = onDate;
     next.events.push({ id:`evt_${operationId}`, colonyId:task.colonyId, type:'followup-done', date:onDate, summary:'Follow-up completed', operationId, createdAt:time });

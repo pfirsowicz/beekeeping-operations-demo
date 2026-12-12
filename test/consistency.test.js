@@ -158,3 +158,22 @@ test('random command sequences give the same records in browser and SQLite modes
   }
   assert(accepted > 300 && rejected > 100, `${accepted} accepted, ${rejected} rejected`);
 });
+
+// Compound sequences: each safeguard is correct alone; these check they hold together.
+test('a follow-up on a legacy future-dated inspection can still be completed today, in both modes', (t) => {
+  const make = () => {
+    const state = run(makeSeed(TODAY), create({ date:'2026-10-20' }), 'op_a');
+    Object.assign(state.inspections.at(-1), { date:'2027-10-20' });
+    return state;
+  };
+  const done = run(make(), complete(TODAY), 'op_c');
+  assert.equal(done.tasks.find((x) => x.id === 'task_ins_op_a').status, 'done');
+  // ...but a genuine inspection still cannot be completed before it happened.
+  const real = run(makeSeed(TODAY), create({ date:'2026-10-22' }), 'op_a');
+  assert.throws(() => run(real, complete('2026-10-21'), 'op_c'), (e) => e.code === 'CHRONOLOGY');
+  const store = open(t);
+  store.db.exec("PRAGMA foreign_keys=OFF");
+  store.execute(create({ date:'2026-10-20' }), { operationId:'op_a', expectedRevision:0 });
+  store.db.exec("UPDATE inspections SET date='2999-10-20' WHERE id='ins_op_a'");
+  assert.equal(store.execute({ type:'followup.complete', id:'task_ins_op_a', date:localToday() }, { operationId:'op_c', expectedRevision:1 }).state.tasks.find((x) => x.id === 'task_ins_op_a').status, 'done');
+});
