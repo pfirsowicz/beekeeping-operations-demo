@@ -1,11 +1,13 @@
 /** Synthetic seed records for the public demo; not operational apiary data. */
+import { localToday } from './domain.js';
+
 const isoDaysAgo = (now, days) => {
   const d = new Date(`${now}T12:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 };
 
-export function makeSeed(today = new Date().toISOString().slice(0,10)) {
+export function makeSeed(today = localToday()) {
   const ago = n => isoDaysAgo(today, n);
   const apiaries = [
     {id:'api_fern', name:'Fern Ridge', region:'Canterbury · Fictional site', description:'Sheltered mixed pasture'},
@@ -37,5 +39,7 @@ export function makeSeed(today = new Date().toISOString().slice(0,10)) {
   const tasks = inspections.filter(i=>i.followUpDate).map(i=>({id:`task_${i.id}`, inspectionId:i.id, colonyId:i.colonyId, dueDate:i.followUpDate, title:'Review inspection findings',status:'open'}));
   // Pre-existing historical move; COL-202 has no inspection before the move in this fixture.
   const events = [{id:'evt_seed_move', colonyId:'col_202', type:'move', date:ago(25), fromApiaryId:'api_hill', toApiaryId:'api_orchard', summary:'Synthetic seasonal relocation', operationId:'seed_move', createdAt:`${ago(25)}T09:00:00.000Z`}];
-  return {schemaVersion:1, revision:0, apiaries, colonies, inspections, events, tasks};
+  // Identifies this copy of the data: a reset restarts revisions, so revision alone cannot detect a stale session.
+  const generation = globalThis.crypto.randomUUID?.() ?? `gen_${Date.now()}_${Math.random()}`;
+  return {schemaVersion:1, generation, revision:0, apiaries, colonies, inspections, events, tasks};
 }

@@ -21,7 +21,11 @@ Historical results for the then-published GitHub Pages demo. That version had ei
 - PR CI passed on Node 22/24 (including local browser checks).
 - Published Pages **has not been updated**; no post-merge live check has occurred.
 
+## Recovery checks
+
+`npm run test:browser` also runs `scripts/browser-regressions.js`: modal errors, revision conflicts, retry after a lost response, unreadable or blocked storage, small-screen reset and the attention list, against browser storage and the local SQLite API.
+
 ## Limits
 
-- Browser checks use synthetic storage, not the local SQLite API.
+- The width checks above use synthetic browser storage; only the recovery checks exercise the local SQLite API.
 - Not a full accessibility, security or production-deployment audit.

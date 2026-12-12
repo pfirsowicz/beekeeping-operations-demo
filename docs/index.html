@@ -48,18 +48,18 @@
     </aside>
     <main class="main-content">
       <header class="topbar">
-        <div><span class="header-kicker">SEASONAL OPERATIONS · DEMO</span><h1 id="page-title">Overview</h1></div>
+        <div><span class="header-kicker">SEASONAL OPERATIONS · DEMO</span><h1 id="page-title" tabindex="-1">Overview</h1></div>
         <div class="header-actions"><span id="mode-label" class="mode-label">DEMO MODE</span><button class="button primary" data-action="new-inspection" type="button">+ New inspection</button></div>
       </header>
       <div class="demo-strip" role="note"><strong>SIMPLIFIED PUBLIC DEMO</strong><span> Based on real operational workflows, using synthetic sample records. Changes stay in this browser or your local demo database.</span></div>
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-      <div id="content" class="content" aria-live="polite"><p>Loading sample data…</p></div>
+      <div id="content" class="content"><p>Loading sample data…</p></div>
       <footer class="main-footer"><span>HiveLedger · Public demo of a working private beekeeping app</span><span>Inspections · Lifecycle events · Audit history</span></footer>
     </main>
   </div>
   <dialog id="editor" aria-labelledby="dialog-title">
     <div class="dialog-head"><div><span class="eyebrow">WORKFLOW</span><h2 id="dialog-title">New inspection</h2></div><button type="button" class="close" id="close-dialog" aria-label="Close form">×</button></div>
-    <form id="editor-form" method="dialog"><div id="form-fields"></div><div class="dialog-actions"><button type="button" id="cancel-dialog" class="button secondary">Cancel</button><button class="button primary" type="submit" id="submit-form">Save</button></div></form>
+    <form id="editor-form" method="dialog"><div id="form-fields"></div><p id="form-error" class="notice error form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" id="cancel-dialog" class="button secondary">Cancel</button><button class="button primary" type="submit" id="submit-form">Save</button></div></form>
   </dialog>
 </body>
 </html>

@@ -36,3 +36,7 @@ html[data-theme="studio"] .demo-strip{background:#eff4f7;border-color:#dce5eb;co
 html[data-theme="studio"] .demo-strip strong{color:#38637a}
 @media(max-width:850px){.app-shell{display:block}.sidebar{height:auto;min-height:auto;position:relative}.theme-controls{display:flex;align-items:center;gap:9px;margin:0}.theme-controls label{white-space:nowrap}.theme-controls select{max-width:180px}.sidebar-footer{display:none}.main-content{padding:22px}.metric-card{min-height:auto}}
 @media(max-width:520px){.theme-controls{margin:5px 0}.sidebar{padding:14px}.metric-card{padding:14px}.hero:after{right:-30px}.hero h2{font-size:22px}}
+
+.form-error{margin:0 29px}
+/* Small screens keep the reset control (and its recovery path) available. */
+@media(max-width:850px){.sidebar-footer{display:flex;align-items:center;justify-content:space-between;gap:9px;margin:0;padding:9px 12px}.sidebar-footer p{display:none}.reset-btn{margin:0}}

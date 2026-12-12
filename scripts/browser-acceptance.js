@@ -33,7 +33,7 @@ try{for(const width of [1440,768,390,320]){
   await p.locator('button[data-action="move"]').click();
   await p.locator('#f-toApiaryId').selectOption('api_hill');
   await p.locator('#f-reason').fill('Acceptance move');
-  await p.locator('#submit-form').click();
+  await p.locator('#submit-form').click();await p.getByText('Colony moved;').waitFor();
   assert.match(await p.locator('.detail-facts').textContent(),/Stonefield/);
   await p.reload({waitUntil:'networkidle'});
   await p.locator('#navigation button[data-view="colonies"]').click();
