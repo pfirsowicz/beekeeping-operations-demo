@@ -138,6 +138,45 @@ try{
     console.log('PASS ambiguous unchanged edit');
     await ctx.close();
   }
+  // A failure response is not proof of a failed transaction: the server may commit and then report BUSY or INTERNAL.
+  for(const [status,code,commits] of [[503,'BUSY',true],[500,'INTERNAL',true],[503,'BUSY',false],[500,'INTERNAL',false]]) {
+    const {ctx,p}=await session(base);
+    await reset(p);
+    const total=async()=>(await api('state')).inspections.length;
+    const seedCount=await total();
+    let sent=0;
+    await p.route('**/api/commands',async route=>{
+      if(sent++>0) return route.continue();
+      if(commits) await route.fetch();
+      await route.fulfill({status,contentType:'application/json',body:JSON.stringify({error:'injected fault',code})});
+    });
+    await newEntry(p,'Original entry');
+    await p.locator('#submit-form').click();await p.locator('#form-error:not([hidden])').waitFor();
+    await p.locator('#f-notes').fill('Edited entry');       // edited while the outcome is unknown
+    await p.locator('#submit-form').click();await p.getByText('earlier save is confirmed').waitFor();
+    assert.equal(await count('Original entry'),1,`${code} commits=${commits}`);
+    assert.equal(await count('Edited entry'),0);
+    assert.equal(await total(),seedCount+1,'exactly one inspection persisted');
+    console.log(`PASS ${code} after ${commits?'a committed':'an uncommitted'} operation keeps it pinned`);
+    await ctx.close();
+  }
+  { // A definitive rejection discards the attempt, so a corrected form is a new, single submission.
+    const {ctx,p}=await session(base);
+    await reset(p);
+    const seedCount=(await api('state')).inspections.length;
+    await newEntry(p,'Corrected entry');
+    await p.locator('#f-followUpDate').fill('2000-01-01');
+    await p.locator('#submit-form').click();
+    await p.locator('#form-error').filter({hasText:'Follow-up cannot be before'}).waitFor();
+    assert.equal((await api('state')).inspections.length,seedCount,'rejected save persisted nothing');
+    await p.locator('#f-followUpDate').fill('');
+    await p.locator('#submit-form').click();await p.getByText('Inspection saved').waitFor();
+    const after=(await api('state')).inspections;
+    assert.equal(after.length,seedCount+1);
+    assert.deepEqual(after.filter(i=>i.notes==='Corrected entry').map(i=>i.followUpDate),[null]);
+    console.log('PASS definitive rejection then corrected submission');
+    await ctx.close();
+  }
   { // The first send never arrived and the data then moved on: the retry is refused, nothing is recorded, and a fresh save works.
     const {ctx,p}=await session(base);
     await reset(p);

@@ -276,3 +276,15 @@ test('an operation ID that exists only as an audit event (pre-receipt data) coun
   delete state.receipts;
   assert.throws(() => run(state, create(), 'op_a'), (e) => e.code === 'CONFLICT');
 });
+
+test('the response snapshot comes from the committing transaction, so a failing later read cannot hide a commit', (t) => {
+  const store = open(t);
+  const generation = gen(store);
+  store.read = () => { throw Object.assign(new Error('injected'), { code:'BUSY' }); };
+  const result = store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:generation });
+  assert.equal(result.state.revision, 1);
+  assert(result.state.inspections.some((i) => i.id === 'ins_op_a'));
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:generation }).replayed, true);
+  delete store.read;
+  assert.equal(store.read().revision, 1);
+});

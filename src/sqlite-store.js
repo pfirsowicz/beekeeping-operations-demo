@@ -133,14 +133,16 @@ export class SQLiteStore {
     if (typeof operationId !== 'string' || !/^[a-zA-Z0-9_-]{3,80}$/.test(operationId)) throw new DomainError('Invalid operation ID.');
     if (typeof expectedGeneration !== 'string' || !expectedGeneration) throw new DomainError('Expected generation is required.');
     const payload = JSON.stringify(command);
-    const replayed = this.#transaction('IMMEDIATE', () => {
+    // The response snapshot is taken inside the same transaction as the write. A separate read after COMMIT
+    // could fail (e.g. BUSY) and make a committed operation look failed to the caller.
+    return this.#transaction('IMMEDIATE', () => {
       // First, so a session from before a reset can never replay or write, whatever revision it holds.
       if (this.db.prepare("SELECT value FROM meta WHERE key='generation'").get().value !== expectedGeneration)
         throw new DomainError('State changed in another session. Refresh and retry.', 'REVISION_CONFLICT');
       const recorded = this.db.prepare('SELECT payload FROM operations WHERE id=?').get(operationId);
       if (recorded) {
         if (recorded.payload !== payload) throw new DomainError('Operation ID was already used for a different command.', 'CONFLICT');
-        return true;
+        return { state:this.#snapshot(), replayed:true };
       }
       const before = this.#snapshot();
       if (before.revision !== expectedRevision)
@@ -149,9 +151,8 @@ export class SQLiteStore {
       this.#saveDiff(before,after);
       this.db.prepare("UPDATE meta SET value=? WHERE key='revision'").run(String(after.revision));
       this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,payload,after.revision);
-      return false;
+      return { state:this.#snapshot(), replayed:false };
     });
-    return {state:this.read(), replayed};
   }
   #saveDiff(before,after) {
     const d = this.db;

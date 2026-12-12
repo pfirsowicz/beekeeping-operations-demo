@@ -25,8 +25,12 @@ const dateLabel = iso => iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString('
 const nameOf = id => findApiary(state,id)?.name ?? 'Unknown apiary';
 const codeOf = id => findColony(state,id)?.code ?? 'Unknown colony';
 const newest = id => colonyInspections(state,id)[0];
-const query = (endpoint,options) => fetch(`./api/${endpoint}`, options).then(async r => { const data=await r.json(); if(!r.ok) throw new DomainError(data.error || 'Request failed',data.code); return data; });
+const query = (endpoint,options) => fetch(`./api/${endpoint}`, options).then(async r => { const data=await r.json(); if(!r.ok) throw Object.assign(new DomainError(data.error || 'Request failed',data.code),{status:r.status}); return data; });
 const id = () => crypto.randomUUID();
+// Does a failure prove the operation was NOT applied? Only the server's own rejections do (4xx other than a timeout-like
+// verdict) and local domain errors raised before anything was written. A network failure, BUSY, INTERNAL, any 5xx or an
+// unreadable response may follow a successful commit, so the operation stays pinned until the server answers for it.
+const isDefinitive = e => e instanceof DomainError && e.code!==undefined && e.code!=='BUSY' && e.code!=='INTERNAL' && (e.status===undefined || (e.status>=400 && e.status<500));
 
 const isStoredState = s => s?.schemaVersion === 1 && Number.isInteger(s.revision) && ['apiaries','colonies','inspections','events','tasks'].every(k=>Array.isArray(s[k]));
 // Without usable browser storage the demo still runs, holding changes in memory only.
@@ -228,7 +232,7 @@ async function handleSubmit(event) {
     notify(unchanged?'No changes to save; nothing was recorded.':retrying?'Your earlier save is confirmed and was recorded as originally submitted. Reopen the entry to edit it further.':command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
   }catch(e){
     let message;
-    if(!e.code) {
+    if(!isDefinitive(e)) {
       // No verdict: keep the attempt pinned and say what will happen next.
       message='The save may not have reached the demo data. Press Save again to retry it exactly as submitted; changes made to the form since are not sent until it is confirmed.';
     } else {
