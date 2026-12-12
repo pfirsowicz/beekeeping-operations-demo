@@ -4,14 +4,16 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createApp } from '../src/server.js';
 
+let generation; // of the store most recently created by launch()
 async function launch(t) {
   const {server,store}=createApp();
   store.reset('2026-10-23');
+  generation=store.read().generation;
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve())));
   return `http://127.0.0.1:${server.address().port}`;
 }
-const body = (command,operationId='op_api',expectedRevision=0)=>({command,operationId,expectedRevision});
+const body = (command,operationId='op_api',expectedRevision=0)=>({command,operationId,expectedRevision,expectedGeneration:generation});
 const inspect = () => ({type:'inspection.create',data:{colonyId:'col_101',date:'2026-10-23',queenEvidence:'seen',broodFrames:6,stores:'high',temperament:'calm',notes:'API test',followUpDate:null}});
 const post = (url,data) => fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
 
@@ -78,4 +80,26 @@ test('HTTP API completes scheduled follow-up with a retained event',async t=>{
   const updated=(await response.json()).state;
   assert.equal(updated.tasks.find(t=>t.id===target.id).status,'done');
   assert(updated.events.some(e=>e.type==='followup-done'&&e.operationId==='op_close'));
+});
+
+test('HTTP mutations require a generation, checked before replay, while same-generation replay survives later writes',async t=>{
+  const base=await launch(t);
+  const first=body(inspect(),'op_g');
+  assert.equal((await post(`${base}/api/commands`,first)).status,200);
+  // Missing or malformed generation is rejected outright, even for an operation already recorded.
+  for(const bad of [undefined,null,'',7]) {
+    const {expectedGeneration,...rest}=first;
+    const r=await post(`${base}/api/commands`,bad===undefined?rest:{...rest,expectedGeneration:bad});
+    assert.equal(r.status,400,String(bad));
+  }
+  // The same operation replays after the revision advanced, because the generation still matches.
+  assert.equal((await post(`${base}/api/commands`,body(inspect(),'op_h',1))).status,200);
+  const replay=await post(`${base}/api/commands`,first);
+  assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
+  // After a reset an old session is refused even when its revision happens to match and the operation id repeats.
+  await post(`${base}/api/reset`,{});
+  const stale=await post(`${base}/api/commands`,{...body(inspect(),'op_h',0),expectedGeneration:first.expectedGeneration});
+  assert.equal(stale.status,409);
+  const {expectedGeneration,...noGeneration}=body(inspect(),'op_h',0);
+  assert.equal((await post(`${base}/api/commands`,noGeneration)).status,400);
 });

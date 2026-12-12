@@ -21,7 +21,7 @@ const jsonType = {'Content-Type':'application/json'};
 
 test('another web page cannot reset or write to the local database', async t => {
   const {call,store} = await launch(t);
-  store.execute({type:'colony.move',data:{colonyId:'col_101',toApiaryId:'api_hill',date:store.read().inspections.map(i=>i.date).sort().at(-1)}},{operationId:'op_m',expectedRevision:0});
+  store.execute({type:'colony.move',data:{colonyId:'col_101',toApiaryId:'api_hill',date:store.read().inspections.map(i=>i.date).sort().at(-1)}},{operationId:'op_m',expectedRevision:0,expectedGeneration:store.read().generation});
   for (const origin of ['https://evil.example','null','http://127.0.0.1:1']) {
     const r = await call('/api/reset',{headers:{Origin:origin}});
     assert.equal(r.status,403,origin);

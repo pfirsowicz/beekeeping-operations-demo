@@ -2,8 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { makeSeed } from '../docs/seed.js';
 import { applyCommand, DomainError } from '../docs/domain.js';
 
+// PRAGMA user_version of files this code understands. 0 means empty or written before versioning
+// (the initialisation below upgrades it in place); anything newer is refused untouched.
+const SCHEMA_VERSION = 1;
 const SCHEMA = `
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS apiaries (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, region TEXT NOT NULL, description TEXT NOT NULL
 );
@@ -44,19 +46,38 @@ const asDomainError = (e) => isBusy(e) ? new DomainError('The demo database is b
 export class SQLiteStore {
   constructor(filename = ':memory:', { busyTimeout = 2000 } = {}) {
     this.db = new DatabaseSync(filename);
-    // Wait briefly for another process using the same file instead of failing at once.
-    this.db.exec(`PRAGMA busy_timeout = ${Math.trunc(busyTimeout)}`);
-    this.db.exec(SCHEMA);
-    const has = (key) => this.db.prepare('SELECT 1 FROM meta WHERE key=?').get(key);
-    if (has('revision') && has('generation')) return;
-    // Re-check under the write lock so two processes cannot both initialise the file.
-    this.#transaction('IMMEDIATE', () => {
-      if (!has('revision')) this.#replaceWithSeed();
-      // Databases written by earlier versions have no generation yet.
-      else if (!has('generation')) this.db.prepare("INSERT INTO meta(key,value) VALUES('generation',?)").run(makeSeed().generation);
-    });
+    try {
+      // Wait briefly for another process using the same file instead of failing at once.
+      this.db.exec(`PRAGMA busy_timeout = ${Math.trunc(busyTimeout)}`);
+      this.db.exec('PRAGMA foreign_keys = ON');
+      // Checked before any DDL, initialisation or write: a newer file must stay untouched.
+      this.#assertSupported();
+      if (this.#version() === SCHEMA_VERSION) return;
+      // Re-check under the write lock so two processes cannot both initialise or upgrade the file.
+      this.#transaction('IMMEDIATE', () => {
+        this.#assertSupported();
+        this.db.exec(SCHEMA);
+        const has = (key) => this.db.prepare('SELECT 1 FROM meta WHERE key=?').get(key);
+        if (!has('revision')) this.#replaceWithSeed();
+        // Files written by earlier versions have no generation yet.
+        else if (!has('generation')) this.db.prepare("INSERT INTO meta(key,value) VALUES('generation',?)").run(makeSeed().generation);
+        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+    } catch (e) {
+      this.db.close();
+      throw e;
+    }
   }
-  close() { this.db.close(); }
+  #version() { return this.db.prepare('PRAGMA user_version').get().user_version; }
+  #assertSupported() {
+    const found = this.#version();
+    if (found > SCHEMA_VERSION) {
+      const e = new Error(`Database schema version ${found} is newer than this application supports (${SCHEMA_VERSION}). Nothing was changed.`);
+      e.code = 'UNSUPPORTED_SCHEMA';
+      throw e;
+    }
+  }
+  close() { if (this.db.isOpen !== false) try { this.db.close(); } catch (e) { if (!/not open/i.test(e.message)) throw e; } }
   #transaction(mode, work) {
     try {
       this.db.exec(`BEGIN ${mode}`);
@@ -110,16 +131,19 @@ export class SQLiteStore {
   execute(command, {expectedRevision, expectedGeneration, operationId}) {
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw new DomainError('Expected revision must be a non-negative integer.');
     if (typeof operationId !== 'string' || !/^[a-zA-Z0-9_-]{3,80}$/.test(operationId)) throw new DomainError('Invalid operation ID.');
+    if (typeof expectedGeneration !== 'string' || !expectedGeneration) throw new DomainError('Expected generation is required.');
     const payload = JSON.stringify(command);
     const replayed = this.#transaction('IMMEDIATE', () => {
+      // First, so a session from before a reset can never replay or write, whatever revision it holds.
+      if (this.db.prepare("SELECT value FROM meta WHERE key='generation'").get().value !== expectedGeneration)
+        throw new DomainError('State changed in another session. Refresh and retry.', 'REVISION_CONFLICT');
       const recorded = this.db.prepare('SELECT payload FROM operations WHERE id=?').get(operationId);
       if (recorded) {
         if (recorded.payload !== payload) throw new DomainError('Operation ID was already used for a different command.', 'CONFLICT');
         return true;
       }
       const before = this.#snapshot();
-      // Optional for older API clients; the bundled UI always sends it.
-      if ((expectedGeneration !== undefined && expectedGeneration !== before.generation) || before.revision !== expectedRevision)
+      if (before.revision !== expectedRevision)
         throw new DomainError('State changed in another session. Refresh and retry.', 'REVISION_CONFLICT');
       const after = applyCommand(before, command, operationId);
       this.#saveDiff(before,after);

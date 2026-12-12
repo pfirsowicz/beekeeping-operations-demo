@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -18,12 +18,32 @@ const create = (over) => ({ type:'inspection.create', data:data(over) });
 const update = (over) => ({ type:'inspection.update', id:'ins_op_a', data:data(over) });
 const complete = (date) => ({ type:'followup.complete', id:'task_ins_op_a', date });
 const run = (state, command, op) => applyCommand(state, command, op, { today:TODAY });
-const tempFile = (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'hiveledger-'));
-  t.after(() => rmSync(dir, { recursive:true, force:true }));
-  return join(dir, 'demo.db');
+// Every connection a test opens is closed before its fixture directory is removed. Windows refuses to delete
+// a database file that is still open (EBUSY), and hook order alone does not guarantee closing comes first.
+const fixtures = new WeakMap();
+const fixture = (t) => {
+  if (fixtures.has(t)) return fixtures.get(t);
+  const fx = { closers:[], dir:null };
+  fixtures.set(t, fx);
+  t.after(() => {
+    for (const close of fx.closers.reverse()) { try { close(); } catch { /* already closed */ } }
+    if (!fx.dir) return;
+    if (process.platform === 'linux') {
+      const held = readdirSync('/proc/self/fd').map((fd) => { try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return ''; } }).filter((p) => p.startsWith(fx.dir));
+      assert.deepEqual(held, [], 'database handles still open before fixture removal');
+    }
+    rmSync(fx.dir, { recursive:true, force:true });
+  });
+  return fx;
 };
-const open = (t, ...args) => { const s = new SQLiteStore(...args); t.after(() => s.close()); return s; };
+const track = (t, resource) => { fixture(t).closers.push(() => resource.close()); return resource; };
+const tempFile = (t) => {
+  const fx = fixture(t);
+  fx.dir = mkdtempSync(join(tmpdir(), 'hiveledger-'));
+  return join(fx.dir, 'demo.db');
+};
+const open = (t, ...args) => track(t, new SQLiteStore(...args));
+const gen = (store) => store.read().generation;
 
 test('a session that predates a reset cannot write, even at the same revision', (t) => {
   const store = open(t);
@@ -44,33 +64,56 @@ test('an inspection cannot be redated after its follow-up was completed, in eith
   assert.throws(() => run(state, update({ date:'2026-10-22', followUpDate:'2026-10-30' }), 'op_g'), tooLate);
 
   const file = tempFile(t);
-  const first = new SQLiteStore(file);
-  first.execute(create(), { operationId:'op_a', expectedRevision:0 });
-  first.execute(complete(first.read().inspections.at(-1).date), { operationId:'op_c', expectedRevision:1 });
+  const first = track(t, new SQLiteStore(file));
+  first.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(first) });
+  first.execute(complete(first.read().inspections.at(-1).date), { operationId:'op_c', expectedRevision:1, expectedGeneration:gen(first) });
   first.close();
   const reopened = open(t, file);
   assert.equal(reopened.read().tasks.find((x) => x.id === 'task_ins_op_a').completedDate, '2026-10-20');
-  assert.throws(() => reopened.execute(update({ date:'2026-10-22' }), { operationId:'op_d', expectedRevision:2 }), (e) => e.code === 'CHRONOLOGY');
+  assert.throws(() => reopened.execute(update({ date:'2026-10-22' }), { operationId:'op_d', expectedRevision:2, expectedGeneration:gen(reopened) }), (e) => e.code === 'CHRONOLOGY');
 });
 test('saving an inspection unchanged adds no audit event or revision, in either mode', (t) => {
   const state = run(makeSeed(TODAY), create(), 'op_a');
   assert.deepEqual(run(state, update(), 'op_b'), state);
   const store = open(t);
-  store.execute(create(), { operationId:'op_a', expectedRevision:0 });
+  store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) });
   const before = store.read();
-  assert.deepEqual(store.execute(update(), { operationId:'op_b', expectedRevision:1 }).state, before);
-  assert.equal(store.execute(update(), { operationId:'op_b', expectedRevision:1 }).replayed, true);
+  assert.deepEqual(store.execute(update(), { operationId:'op_b', expectedRevision:1, expectedGeneration:gen(store) }).state, before);
+  assert.equal(store.execute(update(), { operationId:'op_b', expectedRevision:1, expectedGeneration:gen(store) }).replayed, true);
 });
 test('a database written by the previous version gains a generation and keeps its records', (t) => {
   const file = tempFile(t);
-  const old = new SQLiteStore(file);
-  old.execute(create(), { operationId:'op_a', expectedRevision:0 });
-  old.db.exec("DELETE FROM meta WHERE key='generation'; DROP TABLE completions");
+  const old = track(t, new SQLiteStore(file));
+  old.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(old) });
+  // A file from before versioning: user_version 0, no generation, no completions table.
+  old.db.exec("DELETE FROM meta WHERE key='generation'; DROP TABLE completions; PRAGMA user_version = 0");
   old.close();
   const upgraded = open(t, file).read();
   assert.equal(upgraded.revision, 1);
   assert.equal(typeof upgraded.generation, 'string');
   assert(upgraded.inspections.some((i) => i.id === 'ins_op_a'));
+  const raw = track(t, new DatabaseSync(file));
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 1);
+});
+test('a database with a newer schema version is refused before any change', (t) => {
+  const file = tempFile(t);
+  const seeded = track(t, new SQLiteStore(file));
+  seeded.close();
+  // Mark it newer and remove tables a naive "create if missing" step would recreate.
+  const raw = track(t, new DatabaseSync(file));
+  raw.exec('DROP TABLE completions; PRAGMA user_version = 999');
+  raw.close();
+  assert.throws(() => new SQLiteStore(file), (e) => e.code === 'UNSUPPORTED_SCHEMA' && /999/.test(e.message));
+  const check = track(t, new DatabaseSync(file));
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 999);
+  assert.equal(check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='completions'").get().n, 0);
+  assert.equal(check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='meta'").get().n, 1);
+});
+test('an empty database file is initialised and stamped with the current version', (t) => {
+  const file = tempFile(t);
+  open(t, file).close();
+  const raw = track(t, new DatabaseSync(file));
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 1);
 });
 test('a brief lock held by another process is waited out', async (t) => {
   const file = tempFile(t);
@@ -80,21 +123,21 @@ test('a brief lock held by another process is waited out', async (t) => {
     const db = new DatabaseSync(process.argv[1]);
     db.exec('BEGIN EXCLUSIVE'); console.log('locked');
     setTimeout(() => db.exec('COMMIT'), 300);`, file]);
+  track(t, { close:() => holder.kill() });
   const exited = once(holder, 'exit');
   await once(holder.stdout, 'data');
-  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0 }).state.revision, 1);
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) }).state.revision, 1);
   await exited;
 });
 test('a lock that outlasts the timeout is reported as busy and writes nothing', (t) => {
   const file = tempFile(t);
   const store = open(t, file, { busyTimeout:50 });
-  const other = new DatabaseSync(file);
-  t.after(() => other.close());
+  const other = track(t, new DatabaseSync(file));
   other.exec('BEGIN EXCLUSIVE');
-  assert.throws(() => store.execute(create(), { operationId:'op_a', expectedRevision:0 }), (e) => e.code === 'BUSY');
+  assert.throws(() => store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) }), (e) => e.code === 'BUSY');
   assert.throws(() => store.read(), (e) => e.code === 'BUSY');
   other.exec('ROLLBACK');
-  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0 }).state.revision, 1);
+  assert.equal(store.execute(create(), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) }).state.revision, 1);
 });
 test('record times keep increasing even if the clock is behind the stored data', () => {
   const state = makeSeed(TODAY);
@@ -150,7 +193,7 @@ test('random command sequences give the same records in browser and SQLite modes
       const op = `op_${seed}_${step}`;
       let expected, error;
       try { expected = applyCommand(memory, command, op); } catch (e) { error = e.code; }
-      const execute = () => store.execute(command, { operationId:op, expectedRevision:memory.revision });
+      const execute = () => store.execute(command, { operationId:op, expectedRevision:memory.revision, expectedGeneration:gen(store) });
       if (error) { assert.throws(execute, (e) => e.code === error, `${seed}/${step}`); rejected++; continue; }
       assert.deepEqual(strip(execute().state), strip(expected), `${seed}/${step} ${command.type}`);
       memory = expected; accepted++;
@@ -173,7 +216,7 @@ test('a follow-up on a legacy future-dated inspection can still be completed tod
   assert.throws(() => run(real, complete('2026-10-21'), 'op_c'), (e) => e.code === 'CHRONOLOGY');
   const store = open(t);
   store.db.exec("PRAGMA foreign_keys=OFF");
-  store.execute(create({ date:'2026-10-20' }), { operationId:'op_a', expectedRevision:0 });
+  store.execute(create({ date:'2026-10-20' }), { operationId:'op_a', expectedRevision:0, expectedGeneration:gen(store) });
   store.db.exec("UPDATE inspections SET date='2999-10-20' WHERE id='ins_op_a'");
-  assert.equal(store.execute({ type:'followup.complete', id:'task_ins_op_a', date:localToday() }, { operationId:'op_c', expectedRevision:1 }).state.tasks.find((x) => x.id === 'task_ins_op_a').status, 'done');
+  assert.equal(store.execute({ type:'followup.complete', id:'task_ins_op_a', date:localToday() }, { operationId:'op_c', expectedRevision:1, expectedGeneration:gen(store) }).state.tasks.find((x) => x.id === 'task_ins_op_a').status, 'done');
 });
