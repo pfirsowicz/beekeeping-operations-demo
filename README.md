@@ -8,6 +8,11 @@ A small public demo of workflows from a separate app I use to manage my apiaries
 
 - **Colony history:** Colonies keep their identity when moved; date checks prevent inconsistent history. [Rules](docs/domain.js) · [Tests](test/domain.test.js).
 - **Safe writes:** The local SQLite API uses transactions, idempotent operation IDs and revision checks. [Code](src/sqlite-store.js) · [Tests](test/sqlite.test.js).
+- **Operation IDs (both modes):** the first command under an ID reserves it, even if it changed nothing. The identical command again is a replay (current state returned, nothing changes); a different command is rejected with `CONFLICT`. Reservations end on reset. After a lost response the page retries the exact original operation, never a new one.
+- **Generation:** every copy of the data has a generation that changes on reset. Mutations must send it (`expectedGeneration`, required over HTTP) and it is checked before replay and revision, so a session from before a reset can never write.
+- **SQLite file version:** `PRAGMA user_version` is 1. Unversioned files from earlier builds are upgraded in place; a newer version is refused before anything is changed.
+- **Follow-up chronology:** the earliest completion date of a follow-up is kept, so reopening and completing again cannot loosen the rule that an inspection cannot be dated after its follow-up was completed. Follow-ups completed before this was recorded, and inspections with legacy future dates, carry no such constraint.
+- **Browser concurrency:** saves, reset and first-run seeding share one Web Lock (`hiveledger-write`); browsers without Web Locks keep best-effort protection (revision and generation checks only). The local API is unauthenticated and must stay loopback-only.
 - **Audit trail:** Inspection edits record changed values; moves keep their source and destination. [Rules](docs/domain.js) · [Tests](test/api.test.js).
 - **Local API boundary:** Cross-origin writes and foreign `Host` names are refused, though there is still no authentication. [Code](src/server.js) · [Tests](test/server-security.test.js).
 - **Missing versus zero:** Unchecked observations are kept separate from measured values. [Rules](docs/domain.js).

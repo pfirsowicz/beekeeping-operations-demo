@@ -31,6 +31,12 @@ Invariants checked across retries, resets, legacy data and lost responses. Revie
 - Saving an unchanged edit tells the user nothing was recorded.
 - Residual: a request still in flight when the confirmation lookup runs could land afterwards; not detectable client-side.
 
+## External review round (7 findings; all implemented, see PR for evidence)
+1 generation required, checked before replay (c913470) · 2 earliest completion kept (8d1a164 ancestor) · 3 PRAGMA user_version=1, newer refused (c913470) ·
+4 browser receipts like SQLite operations (domain) · 5 exact-operation replay, no confirmation lookups (a18e872) ·
+6 reset/seed/save share the Web Lock (a18e872) · 7 fixtures close DB handles before rmdir, asserted via /proc (c913470).
+Windows itself was not available; final Windows verification is left to the reviewer.
+
 ## Not addressed
 - Web Locks unavailable in some browsers: cross-tab check there is best-effort (revision check only).
 - Opening a database file with a newer schema is not detected.
