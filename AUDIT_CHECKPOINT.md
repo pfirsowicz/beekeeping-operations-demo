@@ -24,6 +24,13 @@ Baseline `3bcb8f0`: check, 37/37 tests, audit:public and test:browser passed (No
 ## Unfinished
 Nothing. Second review done directly (no new defects): legacy states, reused operation ids, bad generation, no-op edits, lock handling probed. PR #22 is a draft awaiting owner review.
 
+## Compound-failure round (verified)
+Invariants checked across retries, resets, legacy data and lost responses. Review findings were not delivered (agent hit the usage limit), so cases were derived directly.
+- Legacy future-dated inspection must not block completing its follow-up (fixed; domain + SQLite test).
+- A lost response followed by a failed confirmation lookup must not let an edited form record a second inspection (fixed; browser test, red before / green after).
+- Saving an unchanged edit tells the user nothing was recorded.
+- Residual: a request still in flight when the confirmation lookup runs could land afterwards; not detectable client-side.
+
 ## Not addressed
 - Web Locks unavailable in some browsers: cross-tab check there is best-effort (revision check only).
 - Opening a database file with a newer schema is not detected.

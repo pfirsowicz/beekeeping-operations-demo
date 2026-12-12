@@ -62,12 +62,18 @@ async function saveCommand(command,op) {
   return navigator.locks ? navigator.locks.request('hiveledger-write',critical) : critical();
 }
 // After a failure with no server verdict (network drop), find out whether the write actually landed.
+// Returns true (it landed), false (it did not), or null (could not find out).
 async function landed(ops) {
   try {
     const fresh = await loadState();
     if(!ops.some(o=>fresh.events.some(e=>e.operationId===o))) return false;
     state = fresh; return true;
-  } catch { return false; }
+  } catch { return null; }
+}
+function finishLanded(current) {
+  if(editor===current){dialog.close();editor=null;}
+  view='detail';selectedColony=current.kind==='move'?current.entityId:state.colonies.some(c=>c.id===form.elements.colonyId?.value)?form.elements.colonyId.value:selectedColony;
+  render();notify('Your earlier save did go through and was not repeated.');
 }
 function formError(message) {
   const node = document.querySelector('#form-error');
@@ -201,6 +207,13 @@ async function handleSubmit(event) {
   const data=new FormData(form);
   saving=true;submit.disabled=true;formError('');
   try {
+    // An earlier attempt had no verdict. Settle it before sending anything new, or an edited form would be recorded twice.
+    if(current.unresolved) {
+      const known=await landed(current.ops??[]);
+      if(known===true) {finishLanded(current);return;}
+      if(known===null) {formError('Could not confirm whether your earlier save went through. Check the connection and try again.');return;}
+      current.unresolved=false;
+    }
     const command=current.kind==='move' ? {type:'colony.move',data:{colonyId:current.entityId,toApiaryId:data.get('toApiaryId'),date:data.get('date'),reason:data.get('reason')}} : {
       type:current.kind==='edit-inspection'?'inspection.update':'inspection.create',
       ...(current.kind==='edit-inspection'?{id:current.entityId}:{}),
@@ -209,20 +222,20 @@ async function handleSubmit(event) {
     // Re-sending an unchanged form reuses its operation ID, so a lost response cannot duplicate the record.
     const payload=JSON.stringify(command);
     if(current.payload!==payload){current.payload=payload;current.op=`op_${id()}`;(current.ops??=[]).push(current.op);}
+    const revisionBefore=state.revision;
     state=await saveCommand(command,current.op);
+    const unchanged=state.revision===revisionBefore;
     if(current.kind==='move') selectedColony=current.entityId;
     else selectedColony=command.data.colonyId;
     view='detail';
     if(editor===current){dialog.close();editor=null;}
     render();
-    notify(command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
+    notify(unchanged?'No changes to save; nothing was recorded.':command.type==='colony.move'?'Colony moved; original site preserved in the timeline.':command.type==='inspection.update'?'Inspection updated; audit event retained.':'Inspection saved and follow-up updated.');
   }catch(e){
     // No error code means no verdict from the server. If an earlier attempt was recorded, saving again would duplicate it.
-    if(!e.code && await landed(current.ops??[])) {
-      if(editor===current){dialog.close();editor=null;}
-      view='detail';selectedColony=current.kind==='move'?current.entityId:state.colonies.some(c=>c.id===form.elements.colonyId?.value)?form.elements.colonyId.value:selectedColony;
-      render();notify('Your earlier save did go through and was not repeated.');
-      return;
+    if(!e.code) {
+      if(await landed(current.ops??[])===true) {finishLanded(current);return;}
+      current.unresolved=true;
     }
     const message=e.code==='REVISION_CONFLICT'?await refreshAfterConflict(current):e.message||'Save failed.';
     if(editor===current && dialog.open) formError(message); else notify(message,true);

@@ -90,6 +90,24 @@ try{
     console.log('PASS retry after lost response');
     await ctx.close();
   }
+  { // Compound: the write lands, its response is lost, and the confirmation lookup also fails; the form is then edited and saved again.
+    const {ctx,p}=await session(base);
+    await reset(p);
+    let posts=0,gets=0;
+    await p.route('**/api/commands',async route=>{if(posts++>0) return route.continue();await route.fetch();await route.abort();});
+    await p.route('**/api/state',async route=>{if(posts>0&&gets++===0) return route.abort();return route.continue();});
+    await p.locator('.header-actions button[data-action="new-inspection"]').click();
+    await p.locator('#f-notes').fill('Original entry');
+    await p.locator('#submit-form').click();
+    await p.locator('#form-error:not([hidden])').waitFor();
+    await p.locator('#f-notes').fill('Edited entry');
+    await p.locator('#submit-form').click();
+    await p.getByText('earlier save did go through').waitFor();
+    const state=await (await fetch(`${base}api/state`)).json();
+    assert.deepEqual(state.inspections.filter(i=>/entry$/.test(i.notes)).map(i=>i.notes),['Original entry']);
+    console.log('PASS lost response with failed confirmation');
+    await ctx.close();
+  }
   for(const [mode,url] of [['browser storage',`${base}?offline=1`],['SQLite API',base]]) { // Another tab reset the data at the same revision number.
     const {ctx,p}=await session(url);
     const other=await ctx.newPage();await other.goto(url,{waitUntil:'networkidle'});
@@ -101,7 +119,13 @@ try{
     await p.locator('#form-error').filter({hasText:'refreshed'}).waitFor();
     await p.locator('#cancel-dialog').click();
     assert.equal(await p.getByText('Written by stale tab').count(),0);
-    console.log(`PASS stale session after reset (${mode})`);
+    // Saving an edit form without changing anything records nothing and says so.
+    await reset(p);
+    await openColony(p,'col_102');
+    await p.locator('button[data-action="edit-inspection"][data-id="ins_seed_3"]').click();
+    await p.locator('#submit-form').click();
+    await p.getByText('No changes to save').waitFor();
+    console.log(`PASS stale session after reset and no-op edit (${mode})`);
     await ctx.close();
   }
   { // A replayed "done" must not be reported as success after the task was reopened.
