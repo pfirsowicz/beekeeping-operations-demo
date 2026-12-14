@@ -1,11 +1,11 @@
 # Browser acceptance — 24 October 2026
 
-Historical results for the then-published GitHub Pages demo. That version had eight disabled premium links; they were removed in the 30 October draft PR.
+Historical results for the then-published GitHub Pages demo. That version had eight disabled premium links; they were removed by the 30 October change (PR #19).
 
 ## Run
 
 - Local static demo: `npm run test:browser`.
-- Published Pages: `npm run test:browser -- --live` (**only after deployment**).
+- Published Pages: `node scripts/browser-acceptance.js --live` (**only after deployment**). Do not use `npm run test:browser -- --live`: the flag reaches only the second script, so everything runs locally.
 - Requires Node.js 22.13+ and local Chrome (or `CHROME_EXECUTABLE`).
 
 ## Results on 24 October
@@ -15,11 +15,11 @@ Historical results for the then-published GitHub Pages demo. That version had ei
 - Verified disabled menu items did not activate in that historical release.
 - Windows Node 22.12.0 was below the required version; its failed run is **not** counted as a pass.
 
-## New navigation branch — 30 October
+## Navigation change — 30 October (merged, PR #19)
 
-- Draft PR replaces the disabled-item test with checks of the five implemented views and keyboard navigation.
-- PR CI passed on Node 22/24 (including local browser checks).
-- Published Pages **has not been updated**; no post-merge live check has occurred.
+- Replaced the disabled-item test with checks of the five implemented views and keyboard navigation.
+- PR CI passed on Node 22/24 (including local browser checks), before the 7 November trigger change.
+- For later deployment and live verification, see [release status](https://github.com/pfirsowicz/beekeeping-operations-demo/blob/master/RELEASE_STATUS.md).
 
 ## Recovery checks
 
