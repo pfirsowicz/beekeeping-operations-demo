@@ -8,7 +8,7 @@ A small public demo of workflows from a separate app I use to manage my apiaries
 
 - **Colony history:** Colonies keep their identity when moved; date checks prevent inconsistent history. [Rules](docs/domain.js) · [Tests](test/domain.test.js).
 - **Safe writes:** The local SQLite API uses transactions, idempotent operation IDs and revision checks. [Code](src/sqlite-store.js) · [Tests](test/sqlite.test.js).
-- **Operation IDs (both modes):** the first command under an ID reserves it, even if it changed nothing. The identical command again is a replay (current state returned, nothing changes); a different command is rejected with `CONFLICT`. Reservations end on reset. After a lost response the page retries the exact original operation, never a new one.
+- **Operation IDs (both modes):** the first command under an ID reserves it, even if it changed nothing. The identical command again is a replay (current state returned, nothing changes); a different command is rejected with `CONFLICT`. Reservations end on reset. After a lost response, a form save retries the exact original operation. A follow-up completion reuses its ID but takes the current date, so a retry after midnight can be rejected as a conflict.
 - **Generation:** every copy of the data has a generation that changes on reset. Mutations must send it (`expectedGeneration`, required over HTTP) and it is checked before replay and revision, so a session from before a reset can never write.
 - **SQLite file version:** `PRAGMA user_version` is 1. Unversioned files from earlier builds are upgraded in place; a newer version is refused before anything is changed.
 - **Follow-up chronology:** the earliest completion date of a follow-up is kept, so reopening and completing again cannot loosen the rule that an inspection cannot be dated after its follow-up was completed. Follow-ups completed before this was recorded, and inspections with legacy future dates, carry no such constraint.
@@ -36,7 +36,7 @@ npm run audit:public
 npm start
 ```
 
-Open `http://127.0.0.1:3000`. The local API uses SQLite (in memory by default). Run `npm run test:browser` for Chrome checks. See [browser test notes](docs/browser-acceptance.md).
+Open `http://127.0.0.1:3000`. The local API uses SQLite (in memory by default). Run `npm run test:browser` for Chrome checks. See [browser test notes](docs/browser-acceptance.md) and, for maintenance, [AGENTS.md](AGENTS.md).
 
 ## Demo and source
 

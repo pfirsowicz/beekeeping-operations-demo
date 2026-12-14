@@ -1,9 +1,10 @@
-# Release status — 24 October 2026
+# Release status — 15 December 2026
 
-- **Published:** [v1.1.0](https://github.com/pfirsowicz/beekeeping-operations-demo/releases/tag/v1.1.0); All Rights Reserved for original source.
+- **Latest versioned release:** [v1.1.0](https://github.com/pfirsowicz/beekeeping-operations-demo/releases/tag/v1.1.0); All Rights Reserved for original source.
 - **Source branch:** `master`. Release/tag was verified on 24 October 2026.
+- **On `master` since v1.1.0, not in a versioned release:** navigation cleanup (#19), CI trigger and Node 24 baseline (#20), local theme assets (#21), data-integrity and recovery fixes (#22). `package.json` still says 1.1.0, and the v1.1.0 tag is intentionally retained.
 - **Live demo:** [GitHub Pages](https://pfirsowicz.github.io/beekeeping-operations-demo/) — synthetic browser-only data; local Node/SQLite API is not hosted.
-- **Current draft changes:** Not part of v1.1.0 until reviewed, merged and deployed.
+- **Last recorded Pages deployment:** `32911a991b9809a7fda28483d81f2e3b11c13238`, 12 December 2026, which is ahead of v1.1.0. [CI run](https://github.com/pfirsowicz/beekeeping-operations-demo/actions/runs/48930983661) and [Pages deployment](https://github.com/pfirsowicz/beekeeping-operations-demo/actions/runs/48930982546) succeeded. The project owner records a successful independent live verification the same day. Later merges redeploy Pages; check the deployment runs for the current revision.
 
 ## Evidence
 
@@ -14,9 +15,16 @@
 - [Browser acceptance](docs/browser-acceptance.md) records separate local and hosted checks.
 - [Design/asset separation](docs/DESIGN.md) documents original styling; no private source or records were published.
 
+## Outstanding technical findings
+
+- **Follow-up retry across midnight.** A retry reuses the operation ID but takes the current date (`docs/app.js`, `complete-task`). If the first attempt was applied but its response was lost, a retry on a later day is rejected with `CONFLICT` instead of being replayed. _Evidence:_ the page behaviour is from reading the code and has not been reproduced in a browser; the SQLite store's rejection of a reused ID with a different date was reproduced.
+- **`--live` through npm.** `npm run test:browser -- --live` passes the flag to the second script only, so the checks run locally. _Evidence:_ reproduced.
+- **No CI on pull requests.** CI runs on pushes to `master` only. _Evidence:_ `.github/workflows/ci.yml`.
+- **Syntax check coverage.** `npm run check` does not include `docs/theme.js`. _Evidence:_ `package.json`.
+
 ## Release checks
 
-- Review PR and CI first; confirm deployed Pages assets and rerun browser checks **after merge**.
+- Pull requests do not trigger CI: run the [local checks](AGENTS.md#verify-a-change) on the candidate first.
+- **After merge:** confirm CI on `master` and the Pages assets, then run `node scripts/browser-acceptance.js --live`.
 - A green CI run is not proof of deployment.
 - Keep releases/tags for meaningful version changes, with explicit review.
-- [Maintained current state](https://pawelf.atlassian.net/wiki/spaces/HOME/pages/421855247) owns ongoing project status.
