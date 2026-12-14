@@ -10,6 +10,7 @@ const base=`http://127.0.0.1:${server.address().port}/`;
 const executablePath=process.env.CHROME_EXECUTABLE||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/google-chrome');
 const browser=await chromium.launch({headless:true,executablePath,args:['--no-sandbox']});
 const openColony=async(p,id)=>{await p.locator('#navigation button[data-view="colonies"]').click();await p.locator(`button[data-action="colony"][data-id="${id}"]`).click();};
+const focused=p=>p.evaluate(()=>document.activeElement.id);
 const reset=async p=>{p.once('dialog',d=>d.accept());await p.locator('#reset-demo').click();await p.getByText('Synthetic sample data restored.').waitFor();};
 async function session(url,options={}) {
   const ctx=await browser.newContext(options),p=await ctx.newPage(),errors=[];
@@ -37,10 +38,11 @@ try{
     await openColony(p,'col_202');
     await p.locator('.header-actions button[data-action="new-inspection"]').click();
     assert.equal(await p.locator('#f-colonyId').inputValue(),'col_202');
-    // A rejected save explains itself inside the modal.
+    // A rejected save explains itself inside the modal and leaves keyboard focus on Save.
     await p.locator('#f-followUpDate').fill('2000-01-01');
-    await p.locator('#submit-form').click();
+    await p.locator('#submit-form').press('Enter');
     await p.locator('#editor #form-error').filter({hasText:'Follow-up cannot be before'}).waitFor();
+    assert.equal(await focused(p),'submit-form');
     await p.locator('#cancel-dialog').click();
     // Keyboard focus survives in-page navigation.
     await p.locator('#navigation button[data-view="overview"]').click();
@@ -71,6 +73,7 @@ try{
     await p.locator('#submit-form').click();
     await p.locator('#form-error').filter({hasText:'reopen it'}).waitFor();
     assert.equal(await p.locator('#submit-form').isDisabled(),true);
+    assert.equal(await focused(p),'cancel-dialog'); // Save is unavailable, so focus moves to the way out.
     assert.deepEqual(errors,[]);
     console.log(`PASS recovery workflows (${mode})`);
     await ctx.close();
@@ -100,6 +103,7 @@ try{
       await newEntry(p,'Original entry');
       await p.locator('#submit-form').click();
       await p.locator('#form-error:not([hidden])').waitFor();
+      assert.equal(await focused(p),'submit-form'); // "Press Save again" is one keypress away.
       // The form is edited while the outcome is unknown; those edits must never create a second record.
       await p.locator('#f-notes').fill('Edited entry');
       if(mode==='inflight') assert.equal(await count('Original entry'),0);
